@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Hyprland polish: extra packages, Nerd Font, and install configs from config/ (backs up existing first).
 # Re-runnable. Usage: bash scripts/phase8b-hyprland-polish.sh
-set -u
+set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 log "== phase8b Hyprland polish start =="
 apt_try python3-pil hyprpolkitagent blueman papirus-icon-theme qt6ct nwg-look udiskie jq libnotify-bin \
   fonts-font-awesome fonts-noto-color-emoji wl-clipboard hyprpicker \
   rofi swayosd swappy wtype wayvnc adb hyprland-qtutils wlsunset nwg-displays gnome-system-monitor libsecret-tools \
-  ghostscript poppler-utils p7zip-full ffmpeg
+  wf-recorder ghostscript poppler-utils p7zip-full ffmpeg
 # File Actions and the launcher also use: python3-gi gir1.2-gtk-4.0 libadwaita-1-0 gir1.2-nm-1.0 gir1.2-gnomebluetooth-3.0
 apt_try python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 libadwaita-1-0 gir1.2-nm-1.0 gir1.2-gnomebluetooth-3.0
 apt_try build-essential pkg-config libwayland-dev wayland-protocols pipewire-bin
@@ -78,6 +78,7 @@ bash "$root/scripts/install-hydration.sh" | tee -a "$LOG" || log "install-hydrat
 
 # swaync: systemd-managed, Hyprland-only
 mkdir -p ~/.config/systemd/user/swaync.service.d
+install -Dm755 "$root/config/desktop/gpu.py" ~/.local/share/myos/gpu.py     # notifications, the volume popup and the wallpaper start through it
 cp "$root/config/systemd/swaync.service.d/hyprland-only.conf" ~/.config/systemd/user/swaync.service.d/
 mkdir -p ~/.config/systemd/user/hyprpolkitagent.service.d
 cp "$root/config/systemd/hyprpolkitagent.service.d/hyprland-only.conf" ~/.config/systemd/user/hyprpolkitagent.service.d/

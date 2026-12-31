@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 base="${BACKUP_BASE_HOME:-$HOME}"
-export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-/mnt/backup-hdd/07-Backups/restic}"
+hdd="${BACKUP_HDD:-/run/media/$USER/Common Files}"   # the external HDD, mounted by udiskie
+export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-$hdd/myos-backup/restic}"
 export RESTIC_PASSWORD_FILE="${RESTIC_PASSWORD_FILE:-$base/.config/restic/password}"
 restic snapshots
 restic check --read-data-subset=10%

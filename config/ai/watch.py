@@ -83,9 +83,16 @@ def problems(disk=None, bat=None, failed=None, gpu_temp=None, cpu_temp=None, evs
         out["battery"] = ("Battery low", f"{bat[0]}% and discharging. Plug in soon.")
     failed = failed_units() if failed is None else failed
     for u in failed:
+        if ".scope" in u:       # an app or terminal tab, not a service: systemd-oomd stops one when memory runs out
+            name = re.sub(r"^app-|-\d+\.scope.*|\.scope.*", "", u).replace("\\x2d", "-").split(".")[-1]
+            out[f"failed:{u}"] = ("An app was stopped", f"{'A terminal tab' if name.startswith('ptyxis-spawn') else name} was stopped, most likely because memory ran out. Open it again when you've closed something big.")
+            continue
         out[f"failed:{u}"] = ("A service failed", f"{u}. Ask the assistant: “why did {u.split()[0]} fail?”")
     if gpu_temp is None:
-        t = q("nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits")
+        # a sleeping GPU is cool: asking would wake it (battery, and the driver needs memory to wake up)
+        awake = any(rd(d / "vendor").strip() == "0x10de" and rd(d / "class").startswith("0x03") and rd(d / "power/runtime_status").strip() == "active"
+                    for d in Path("/sys/bus/pci/devices").glob("*"))
+        t = q("nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits") if awake else ""
         gpu_temp = int(t) if t.isdigit() else 0
     if gpu_temp >= 87: out["gpu-hot"] = ("GPU running hot", f"{gpu_temp} °C.")
     if cpu_temp is None:
@@ -121,11 +128,19 @@ def due(found, state, now):
     for k in new: state[k] = now
     return new
 
-def dirty_repos(root=HOME / "Projects"):
+def still(alerts, found):
+    """Alerts whose cause is still there: "Battery low" goes once you plug in. A finished job stays (it's reported only once)."""
+    return [a for a in alerts if a.get("key") in found or str(a.get("key", "")).startswith("job:")]
+
+def dirty_repos():
+    """Work not committed, or committed only on this laptop, in every folder the Projects panel knows."""
+    try: repos = json.loads(q(str(HOME / ".local/bin/projects"), "--json", timeout=30) or "[]")
+    except ValueError: repos = []
     out = []
-    for g in sorted(root.glob("*/.git")) if root.exists() else []:
-        n = len(q("git", "-C", str(g.parent), "status", "--porcelain").splitlines())
-        if n: out.append(f"{g.parent.name} ({n} changed)")
+    for r in repos:
+        n, m = r.get("changed") or 0, (r.get("ahead") or 0) + (r.get("local") or 0)
+        what = ([f"{n} changed"] if n else []) + ([f"{m} not pushed"] if m else [])
+        if what: out.append(f"{r['name']} ({', '.join(what)})")
     return out
 
 def briefing():
@@ -137,7 +152,7 @@ def briefing():
     up = rd("/var/lib/update-notifier/updates-available")
     m = re.search(r"(\d+) (?:updates?|packages?) can be applied", up)
     lines.append(f"- Updates: {m.group(1)} waiting" if m else "- Updates: none reported")
-    d = dirty_repos(); lines.append("- Unfinished work: " + (", ".join(d[:6]) if d else "all projects committed"))
+    d = dirty_repos(); lines.append("- Unfinished work: " + (", ".join(d[:6]) if d else "every project is committed and pushed"))
     try:
         log = [json.loads(l) for l in (HOME / ".local/state/myos/assistant-actions.jsonl").read_text().splitlines()[-200:]]
         y = sum(1 for e in log if time.time() - e["t"] < 86400)
@@ -151,8 +166,8 @@ def briefing():
 def main():
     if "--briefing" in sys.argv: print(briefing()); return 0
     now, state = time.time(), load(STATE, {})
-    new = due(problems(), state, now)
-    alerts = load(ALERTS, [])
+    found = problems(); new = due(found, state, now)
+    old = load(ALERTS, []); alerts = still([a for a in old if a.get("key") not in new], found)
     for key, (title, body) in new.items():
         urgent = "full" in title or "low" in title or "host key" in title
         if key == "disk" and DISK.exists():          # an offer, not just a warning: how much can go, and a button to review it
@@ -166,13 +181,13 @@ def main():
         else:
             q("notify-send", "-a", "Assistant", "-u", "critical" if urgent else "normal", title, body)
         if PHONE.exists(): q(str(PHONE), "_alert", title, body, *(["--urgent"] if urgent else []), timeout=15)
-        alerts.append({"t": now, "title": title, "body": body})
+        alerts.append({"t": now, "title": title, "body": body, "key": key})
     today = time.strftime("%Y-%m-%d")
     if state.get("briefed") != today and time.localtime().tm_hour >= 6:
         state["briefed"] = today
         q("notify-send", "-a", "Assistant", "Good morning", re.sub(r"\*\*", "", briefing()))
     save(STATE, state)
-    if new: save(ALERTS, alerts[-20:])
+    if alerts != old: save(ALERTS, alerts[-20:])
     return 0
 
 if __name__ == "__main__":

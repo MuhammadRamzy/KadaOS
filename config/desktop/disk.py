@@ -6,11 +6,16 @@
   disk big                 big files in ~/Downloads (≥ 200 MB) · disk dupes: duplicate files
   disk trash PATH…         move files to the Trash (reversible)
   disk --json              the same as data (the Storage panel and the watcher use it)
+  disk hdd                 the external HDD: connected?, what is offloaded, cold folders worth moving
+  disk offload PATH…       pack folders into one archive each on the HDD, check it, then remove them here
+  disk restore NAME|PATH…  unpack them back to where they were (HDD must be connected)
+  disk cache PATH…         keep a build cache (e.g. a cargo target/) on the HDD: delete it here, link it there
+  disk cache --undo PATH…  build there again on this disk (the copy on the HDD is left alone)
 
 Only regenerable things are deleted outright (caches, build cache, logs); your own files only ever go to the Trash.
 Anything that needs root is shown as the exact command for you to run.
 """
-import hashlib, json, re, shutil, subprocess, sys, time
+import hashlib, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 HOME = Path.home()
@@ -57,6 +62,26 @@ def docker_df():
     return out
 
 
+def old_logs(root=Path("/var/log/journal"), days=14):
+    """Bytes of closed journals (name@….journal) last written before the cut: about what --vacuum-time frees."""
+    total = 0
+    for f in root.glob("*/*@*.journal"):
+        try: st = f.stat(); total += st.st_size if st.st_mtime < time.time() - days * 86400 else 0
+        except OSError: pass
+    return total
+
+
+def old_snaps(text=None, root=Path("/var/lib/snapd/snaps")):
+    """Bytes of the previous ("disabled") snap versions."""
+    if text is None: text = run("snap", "list", "--all", timeout=10).stdout if have("snap") else ""
+    total = 0
+    for w in map(str.split, text.splitlines()):
+        if len(w) >= 6 and "disabled" in w[-1]:
+            try: total += (root / f"{w[0]}_{w[2]}.snap").stat().st_size
+            except OSError: pass
+    return total
+
+
 def wipe(path):
     """Delete a cache folder's contents (the folder itself stays, so apps don't trip over it)."""
     p = Path(path)
@@ -78,39 +103,41 @@ def dangling_images():
     return sum(parse_docker_size(s) for s in run("docker", "image", "ls", "-f", "dangling=true", "--format", "{{.Size}}", timeout=30).stdout.split())
 
 
-def items(dock=None):
+def items(dock=None, *, measure=True):
     """Everything that can be freed: [{id, title, why, size, how}] (how = None for root-only: then `cmd` to show)."""
-    dock = docker_df() if dock is None else dock
+    if dock is None:
+        dock = docker_df() if measure else {}
+    size_of = du if measure else lambda *_: 0
     c = HOME / ".cache"
     L = [
         ("docker-build", "Docker build cache", "Rebuilt when you build an image again (the first build is slower).",
          dock.get("Build Cache", 0), lambda: run("docker", "builder", "prune", "-af", timeout=600)),
-        ("docker-leftovers", "Docker leftovers", "Stopped containers and untagged images.",
-         dock.get("Containers", 0) + (dangling_images() if dock else 0),
-         lambda: (run("docker", "container", "prune", "-f", timeout=300), run("docker", "image", "prune", "-f", timeout=300))),
-        ("npm", "npm download cache", "Packages are downloaded again when a project needs them.", du(HOME / ".npm/_cacache"),
+        ("docker-leftovers", "Docker leftovers", "Untagged images no container uses. Stopped containers are kept: they can hold data (docker container prune removes them).",
+         dangling_images() if dock else 0,
+         lambda: run("docker", "image", "prune", "-f", timeout=300)),
+        ("npm", "npm download cache", "Packages are downloaded again when a project needs them.", size_of(HOME / ".npm/_cacache"),
          lambda: run("npm", "cache", "clean", "--force", timeout=600) if have("npm") else wipe(HOME / ".npm/_cacache")),
-        ("pnpm", "pnpm cache", "Metadata cache; refilled on the next install.", du(c / "pnpm"), lambda: wipe(c / "pnpm")),
-        ("uv", "uv (Python) cache", "Re-downloaded on the next install.", du(c / "uv"),
+        ("pnpm", "pnpm cache", "Metadata cache; refilled on the next install.", size_of(c / "pnpm"), lambda: wipe(c / "pnpm")),
+        ("uv", "uv (Python) cache", "Re-downloaded on the next install.", size_of(c / "uv"),
          lambda: run("uv", "cache", "clean", timeout=600) if have("uv") else wipe(c / "uv")),
-        ("pip", "pip cache", "Re-downloaded on the next install.", du(c / "pip"), lambda: wipe(c / "pip")),
+        ("pip", "pip cache", "Re-downloaded on the next install.", size_of(c / "pip"), lambda: wipe(c / "pip")),
         ("chrome-cache", "Chrome's disk cache", "Web pages load a little slower at first. Sign-ins, history and tabs are kept "
-         "(they're in ~/.config). Close Chrome first.", du(c / "google-chrome"),
+         "(they're in ~/.config). Close Chrome first.", size_of(c / "google-chrome"),
          clean_chrome),
-        ("trivy", "Security scanner database (trivy)", "Downloaded again on the next scan.", du(c / "trivy"), lambda: wipe(c / "trivy")),
+        ("trivy", "Security scanner database (trivy)", "Downloaded again on the next scan.", size_of(c / "trivy"), lambda: wipe(c / "trivy")),
         ("rpi-imager", "Raspberry Pi Imager downloads", "OS images it cached; downloaded again if you flash the same one.",
-         du(c / "Raspberry Pi"), lambda: wipe(c / "Raspberry Pi")),
-        ("thumbnails", "Picture thumbnails", "Files makes them again as you browse.", du(c / "thumbnails"), lambda: wipe(c / "thumbnails")),
+         size_of(c / "Raspberry Pi"), lambda: wipe(c / "Raspberry Pi")),
+        ("thumbnails", "Picture thumbnails", "Files makes them again as you browse.", size_of(c / "thumbnails"), lambda: wipe(c / "thumbnails")),
         ("user-logs", "Your old logs (older than 2 weeks)", "App logs you're unlikely to need.", 0,
          lambda: run("journalctl", "--user", "--vacuum-time=2weeks", timeout=120)),
-        ("trash", "Trash", "Files you already deleted. This empties it for good.", du(HOME / ".local/share/Trash"),
+        ("trash", "Trash", "Files you already deleted. This empties it for good.", size_of(HOME / ".local/share/Trash"),
          lambda: run("gio", "trash", "--empty", timeout=300)),
     ]
-    out = [{"id": i, "title": t, "why": w, "size": s, "how": h} for i, t, w, s, h in L if s > 0 or i == "user-logs"]
-    root = [("apt", "Downloaded system packages", "Already installed; safe to delete.", du("/var/cache/apt/archives"), "sudo apt clean"),
+    out = [{"id": i, "title": t, "why": w, "size": s, "how": h} for i, t, w, s, h in L if not measure or s > 0 or i == "user-logs"]
+    root = [("apt", "Downloaded system packages", "Already installed; safe to delete.", size_of("/var/cache/apt/archives"), "sudo apt clean"),
             ("snap-old", "Old snap versions", "Snap keeps the previous version of each app.",
-             0, "snap list --all | awk '/disabled/{print $1, $3}' | while read n r; do sudo snap remove \"$n\" --revision=\"$r\"; done"),
-            ("system-logs", "System logs older than 2 weeks", "", 0, "sudo journalctl --vacuum-time=2weeks")]
+             old_snaps(), "snap list --all | awk '/disabled/{print $1, $3}' | while read n r; do sudo snap remove \"$n\" --revision=\"$r\"; done"),
+            ("system-logs", "System logs older than 2 weeks", "", old_logs(), "sudo journalctl --vacuum-time=2weeks")]
     out += [{"id": i, "title": t, "why": w, "size": s, "how": None, "cmd": cmd} for i, t, w, s, cmd in root]
     return sorted(out, key=lambda x: (x["how"] is None, -x["size"]))
 
@@ -167,7 +194,7 @@ def trash(paths):
 
 def clean(ids, its=None):
     """Run the chosen cleanups. Returns [(id, ok, message)]."""
-    its = {i["id"]: i for i in (its or items())}; res = []
+    its = {i["id"]: i for i in (items(measure=False) if its is None else its)}; res = []
     for i in ids:
         it = its.get(i)
         if not it: res.append((i, False, "unknown item")); continue
@@ -188,12 +215,171 @@ def report(dock=None):
             "safe_total": sum(i["size"] for i in its if i["how"] is not None)}
 
 
+# ---------- External HDD offload ----------
+# Archives go to <HDD>/myos-offload/ (tar + zstd keeps Linux permissions and links on NTFS). The list of what is
+# offloaded is kept on this laptop too, so `disk hdd` can show it while the HDD is unplugged.
+HDD_LABEL = "Common Files"
+OFFLOAD_DIR = "myos-offload"
+LOCAL_LIST = HOME / ".local/share/myos/offload.json"
+COLD_DAYS, COLD_SIZE = 30, 1 << 30
+CACHE_DIR = "build-cache"                       # build caches linked from the laptop (`disk cache`)
+LAST_BACKUP = HOME / ".local/state/setup/last-backup"
+BACKUP_OK = HOME / ".config/restic/password-backed-up"
+CACHE_MARKS = ("CACHEDIR.TAG", "CMakeCache.txt")  # cargo target/ and the like · CMake build folders: both rebuild themselves
+
+
+SOURCE_MARKS = ("CMakeLists.txt", ".git", "Cargo.toml", "package.json", "pyproject.toml", "src")
+
+
+def is_build_cache(d):
+    """A folder that a build made and can make again. An in-source CMake build leaves CMakeCache.txt among your own sources: not a cache."""
+    d = Path(d)
+    return any((d / m).is_file() for m in CACHE_MARKS) and not any((d / m).exists() for m in SOURCE_MARKS)
+
+
+def hdd_root():
+    """The HDD mount point, or None when it is not connected. `DISK_HDD` overrides (tests, other drives)."""
+    p = Path(os.environ.get("DISK_HDD") or f"/run/media/{Path.home().name}/{HDD_LABEL}")
+    return p if p.is_dir() and (os.environ.get("DISK_HDD") or os.path.ismount(p)) else None
+
+
+def offloaded():
+    try: return json.loads(LOCAL_LIST.read_text())
+    except (OSError, ValueError): return []
+
+
+def _save(entries):
+    LOCAL_LIST.parent.mkdir(parents=True, exist_ok=True)
+    LOCAL_LIST.write_text(json.dumps(entries, indent=1))
+    if (h := hdd_root()): (h / OFFLOAD_DIR / "manifest.json").write_text(json.dumps(entries, indent=1))
+
+
+def _tar_cmd():
+    return ["tar", "--zstd"] if have("zstd") else ["tar"]
+
+
+def offload(path):
+    """Archive one folder or file to the HDD, verify the archive, then remove the original. Returns a message."""
+    src = Path(path).expanduser().absolute()
+    h = hdd_root()
+    if h is None: raise RuntimeError(f"HDD '{HDD_LABEL}' is not connected")
+    if src.is_symlink() or not src.exists(): raise RuntimeError(f"{src}: not found")
+    if HOME not in src.parents: raise RuntimeError(f"{src}: only folders inside {HOME} can be offloaded")
+    size = du(src)
+    if shutil.disk_usage(h).free < size + (1 << 30): raise RuntimeError("not enough space on the HDD")
+    dest = h / OFFLOAD_DIR; dest.mkdir(exist_ok=True)
+    name = f"{src.name}-{time.strftime('%Y%m%d-%H%M%S')}.tar" + (".zst" if have("zstd") else "")
+    archive = dest / name
+    made = run(*_tar_cmd(), "-cf", str(archive), "-C", str(src.parent), src.name, timeout=24 * 3600)
+    if made.returncode: archive.unlink(missing_ok=True); raise RuntimeError(f"tar failed: {made.stderr.strip()[-200:]}")
+    # Check: the archive reads back completely and holds as many entries as the folder.
+    listed = run(*_tar_cmd(), "-tf", str(archive), timeout=24 * 3600)
+    local = run("find", str(src), timeout=3600)
+    if listed.returncode or len(listed.stdout.splitlines()) != len(local.stdout.splitlines()):
+        archive.unlink(missing_ok=True); raise RuntimeError("archive check failed; nothing was removed")
+    _save(offloaded() + [{"path": str(src), "archive": name, "size": size, "date": time.strftime("%Y-%m-%d")}])   # listed before anything goes
+    shutil.rmtree(src) if src.is_dir() else src.unlink()
+    return f"moved {human(size)} to the HDD ({name})"
+
+
+def restore(key):
+    """Unpack one offloaded item (by archive name, folder name or path) back to its place."""
+    h = hdd_root()
+    if h is None: raise RuntimeError(f"HDD '{HDD_LABEL}' is not connected")
+    entries = offloaded()
+    match = [e for e in entries if key in (e["archive"], e["path"], Path(e["path"]).name)]
+    if len(match) != 1: raise RuntimeError(f"{key}: {'not offloaded' if not match else 'more than one match; use the archive name'}")
+    e = match[0]; dst = Path(e["path"])
+    if dst.exists(): raise RuntimeError(f"{dst} exists; move it away first")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    out = run(*_tar_cmd(), "-xf", str(h / OFFLOAD_DIR / e["archive"]), "-C", str(dst.parent), timeout=24 * 3600)
+    if out.returncode: raise RuntimeError(f"tar failed: {out.stderr.strip()[-200:]}")
+    (h / OFFLOAD_DIR / e["archive"]).unlink(missing_ok=True)
+    _save([x for x in entries if x is not e])
+    return f"restored {dst}"
+
+
+def cache_to_hdd(path):
+    """Keep a build cache on the HDD: delete it here (only a folder with a CACHE_MARKS file, as cargo's target/ has) and put
+    a link to <HDD>/build-cache/ in its place. With the HDD unplugged the link is dangling, so builds stop instead of
+    filling this disk again."""
+    src = Path(path).expanduser().absolute()
+    h = hdd_root()
+    if h is None: raise RuntimeError(f"HDD '{HDD_LABEL}' is not connected")
+    if src.is_symlink(): raise RuntimeError(f"already linked to {src.readlink()}")
+    if HOME not in src.parents: raise RuntimeError(f"only folders inside {HOME}")
+    if src.exists() and not is_build_cache(src):
+        raise RuntimeError("not a build cache (no CACHEDIR.TAG or CMakeCache.txt inside, or your sources are in it too); use `disk offload` for your own folders")
+    dest = h / CACHE_DIR / str(src.relative_to(HOME)).replace("/", "__")
+    dest.mkdir(parents=True, exist_ok=True)
+    freed = du(src)
+    if src.exists(): shutil.rmtree(src)
+    src.symlink_to(dest)
+    _git_ignore_link(src)
+    return f"freed {human(freed)}; builds now go to {dest}"
+
+
+def _git_ignore_link(p):
+    """A `target/` line in .gitignore doesn't match a link, so list it in the repo's own exclude file (never committed)."""
+    top = run("git", "-C", str(p.parent), "rev-parse", "--show-toplevel", timeout=10).stdout.strip()
+    common = run("git", "-C", str(p.parent), "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=10).stdout.strip()
+    if not top or not common: return
+    ex = Path(common) / "info/exclude"; line = "/" + str(p.relative_to(top))
+    if line not in (ex.read_text().splitlines() if ex.exists() else []):
+        ex.parent.mkdir(exist_ok=True)
+        with ex.open("a") as f: f.write(line + "\n")
+
+
+def cache_local(path):
+    """Undo `disk cache`: build on this disk again. The HDD copy stays (delete it from the HDD if you want)."""
+    src = Path(path).expanduser().absolute()
+    if not src.is_symlink() or f"/{CACHE_DIR}/" not in str(src.readlink()): raise RuntimeError("not linked to the HDD")
+    src.unlink(); src.mkdir()
+    return "builds go to this disk again (rebuilt from scratch)"
+
+
+def build_caches(roots=None):
+    """(on this disk, linked to the HDD): build caches under the project folders."""
+    roots = [str(r) for r in (roots or [HOME / "work", HOME / "Projects"]) if Path(r).is_dir()]
+    if not roots: return [], []
+    skip = ["-maxdepth", "10", "(", "-name", "node_modules", "-o", "-name", ".git", ")", "-prune", "-o"]
+    marks = run("find", *roots, *skip, "(", "-name", CACHE_MARKS[0], "-o", "-name", CACHE_MARKS[1], ")", "-print", timeout=300).stdout
+    dirs = sorted({str(Path(m).parent) for m in marks.splitlines() if is_build_cache(Path(m).parent)})
+    dirs = [d for d in dirs if not any(d.startswith(o + "/") for o in dirs)]        # a cache inside a cache: count the outer one
+    local = sorted(({"path": d, "size": du(d)} for d in dirs), key=lambda x: -x["size"])
+    links = run("find", *roots, *skip, "-type", "l", "-lname", f"*/{CACHE_DIR}/*", "-print", timeout=300).stdout.splitlines()
+    return local, [{"path": l, "to": str(Path(l).readlink()), "ok": Path(l).exists()} for l in sorted(links)]
+
+
+def backup_state():
+    """Days since the last backup (None = never), and whether the automatic backup is allowed to run."""
+    days = (time.time() - LAST_BACKUP.stat().st_mtime) / 86400 if LAST_BACKUP.exists() else None
+    return {"days": days, "enabled": BACKUP_OK.exists()}
+
+
+def cold_folders(roots=None, days=COLD_DAYS, min_size=COLD_SIZE):
+    """Project folders not changed for `days` (newest file time) and at least `min_size`: worth offloading."""
+    roots = roots or [HOME / "Projects", *sorted(p for p in (HOME / "work").glob("*") if p.is_dir() and not p.is_symlink())]
+    limit, out = time.time() - days * 86400, []
+    for r in roots:
+        for p in sorted(Path(r).iterdir()) if Path(r).is_dir() else []:
+            if not p.is_dir() or p.is_symlink(): continue
+            newest = run("find", str(p), "-type", "f", "-newermt", f"@{int(limit)}", "-print", "-quit", timeout=300).stdout.strip()
+            if newest: continue
+            if (s := du(p)) >= min_size: out.append({"path": str(p), "size": s})
+    return sorted(out, key=lambda x: -x["size"])
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] in (["-h"], ["--help"], ["help"]): print(__doc__.strip()); return OK
     if argv[:1] == ["clean"]:
-        its = items()
-        ids = [i["id"] for i in its if i["how"] is not None and i["id"] not in ("trash", "chrome-cache")] if "--all-safe" in argv else [a for a in argv[1:] if not a.startswith("--")]
+        if "--all-safe" in argv:
+            its = items()
+            ids = [i["id"] for i in its if i["how"] is not None and i["id"] not in ("trash", "chrome-cache")]
+        else:
+            its = None
+            ids = [a for a in argv[1:] if not a.startswith("--")]
         if not ids: print("Usage: disk clean ID… (see `disk`)"); return USAGE
         res = clean(ids, its)
         if "--json" in argv: print(json.dumps(res)); return OK
@@ -212,6 +398,38 @@ def main(argv=None):
     if argv[:1] == ["trash"]:
         n, failed = trash(argv[1:]); print(good(f"✓ {n} moved to the Trash") + (bad(f"  ✗ {', '.join(failed)}") if failed else ""))
         return OK if not failed else FAIL
+    if argv[:1] in (["offload"], ["restore"], ["cache"]):
+        undo = "--undo" in argv; paths = [a for a in argv[1:] if a != "--undo"]
+        if not paths: print(f"Usage: disk {argv[0]} {'[--undo] ' if argv[0] == 'cache' else ''}PATH…"); return USAGE
+        fn = {"offload": offload, "restore": restore, "cache": cache_local if undo else cache_to_hdd}[argv[0]]
+        ok = True
+        for a in paths:
+            try: print(good("✓ ") + f"{a}: " + fn(a))
+            except Exception as e: print(bad("✗ ") + f"{a}: {e}"); ok = False
+        return OK if ok else FAIL
+    if argv[:1] == ["hdd"]:
+        h = hdd_root(); es = offloaded(); cold = cold_folders(); local, linked = build_caches(); b = backup_state()
+        if "--json" in argv:
+            print(json.dumps({"connected": bool(h), "free": shutil.disk_usage(h).free if h else None, "offloaded": es, "cold": cold,
+                              "caches": local, "linked": linked, "backup": b})); return OK
+        print(bold("HDD: ") + (good(f"connected, {human(shutil.disk_usage(h).free)} free") if h else warn(f"'{HDD_LABEL}' not connected")))
+        if not b["enabled"]:
+            print(bold("Backup: ") + warn("off") + dim(" (save ~/.config/restic/password somewhere safe, then: touch " + str(BACKUP_OK) + ")"))
+        else:
+            print(bold("Backup: ") + ("never ran" if b["days"] is None else f"last {b['days']:.0f} days ago" if b["days"] >= 1 else good("today"))
+                  + dim("  (automatic, daily while the HDD is plugged in · now: ~/Scripts/backup.sh)"))
+        if linked:
+            print(bold("\nBuild caches on the HDD:"))
+            for l in linked: print(f"  {l['path']}" + ("" if l["ok"] else warn("  (HDD unplugged: builds here stop)")))
+        if (big := [c for c in local if c["size"] >= COLD_SIZE]):
+            print(bold("\nBuild caches on this disk (move to the HDD):"))
+            for c in big: print(f"  {human(c['size']):>9}  {c['path']}  {dim('disk cache ' + c['path'])}")
+        print(bold(f"\nOn the HDD ({human(sum(e['size'] for e in es))}):") if es else dim("\nNothing offloaded yet."))
+        for e in es: print(f"  {human(e['size']):>9}  {e['date']}  {e['path']}  {dim('disk restore ' + e['archive'])}")
+        if cold:
+            print(bold(f"\nNot changed for {COLD_DAYS} days (worth offloading):"))
+            for c in cold: print(f"  {human(c['size']):>9}  {c['path']}  {dim('disk offload ' + c['path'])}")
+        return OK
     r = report()
     if "--json" in argv: print(json.dumps(r)); return OK
     d = r["disk"]
@@ -224,5 +442,12 @@ def main(argv=None):
     return OK
 
 
+def be_gentle():
+    """Lowest CPU and disk priority (children inherit it): measuring or deleting gigabytes must not make the desktop stutter."""
+    os.nice(19)
+    if have("ionice"): run("ionice", "-c", "3", "-p", str(os.getpid()), timeout=5)
+
+
 if __name__ == "__main__":
+    be_gentle()
     sys.exit(main())

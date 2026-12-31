@@ -148,18 +148,17 @@ class Alive(unittest.TestCase):
     def test_commands(self):
         self.assertIn("set-volume @DEFAULT_AUDIO_SINK@ 30%", run.parse_command("volume 30")[2])
         self.assertIn("brightnessctl -q set 70%", run.parse_command("brightness 70%")[2])
-        t = run.parse_command("timer 10 min tea"); self.assertEqual(t[0], "Timer: 10 min · tea"); self.assertIn("--on-active=600s", t[2])
-        self.assertIn("--on-active=90s", run.parse_command("timer 90 s")[2])
-        r = run.parse_command("remind me in 2 hours to stretch"); self.assertIn("--on-active=7200s", r[2]); self.assertIn("stretch", r[2])
         import time as T
         noon = T.mktime((2026, 11, 26, 12, 0, 0, 0, 0, -1))
-        self.assertEqual(run.parse_command("remind me at 6:30 pm to call Ali", now=noon)[1], "Today")
-        self.assertIn("--on-active=23400s", run.parse_command("remind me at 18:30 to x", now=noon)[2])
-        self.assertEqual(run.parse_command("remind me at 9:00 to x", now=noon)[1], "Tomorrow")
+        P = lambda q: run.parse_command(q, now=noon)
+        self.assertEqual(P("timer 10 min tea")[0], "Timer: 12:10 PM today (in 10 min) · tea"); self.assertIn("bin/alarm 'timer 10 min tea'", P("timer 10 min tea")[2])
+        self.assertIn("2:00 PM today (in 2 h) · stretch", P("remind me in 2 hours to stretch")[0])
+        self.assertIn("6:30 PM today", P("remind me at 6:30 pm to call Ali")[0]); self.assertIn("9:00 AM tomorrow", P("remind me at 09:00 to x")[0])
+        self.assertIn("7:00 AM tomorrow", P("wake me at 7")[0])
         self.assertEqual(run.parse_command("wifi off")[2], "nmcli radio wifi off")
         self.assertIn("stop-port 3000", run.parse_command("kill :3000")[2])
         self.assertIsNone(run.parse_command("volume of a sphere")); self.assertIsNone(run.parse_command("best biryani"))
-        self.assertIn("'call Ali; rm -rf ~'", run.parse_command("remind me in 1 min to call Ali; rm -rf ~")[2], "text is quoted, never run")
+        self.assertIn("'remind me in 1 min to call Ali; rm -rf ~'", run.parse_command("remind me in 1 min to call Ali; rm -rf ~")[2], "text is quoted, never run")
 
     def test_live_state(self):
         st = {"night": True, "dnd": False, "profile": "present", "wifi": "Home", "battery": (41, "Discharging"), "disk_free": 12e9}
@@ -198,7 +197,7 @@ class Coverage(unittest.TestCase):
     """Everything the setup offers is one search away in Super+Space (directly, or through a keyboard shortcut it lists)."""
     INTERNAL = {"agent-notify": "agent hook", "agent-status": "bar helper", "ai-status": "bar helper", "myos-pick": "picker used by menus",
                 "myos-panel": "opens pages (each page checked)", "nvrun": "prefix for GPU commands", "sops": "used by scripts",
-                "rclone": "used by Drive", "fd": "used by the launcher", "bat": "used by agent-review"}
+                "rclone": "used by Drive", "myos-ytdlp": "used by the assistant's music player", "fd": "used by the launcher", "bat": "used by agent-review"}
 
     def setUp(self):
         import re
@@ -226,7 +225,7 @@ class Coverage(unittest.TestCase):
     def test_subcommands_of_the_big_tools(self):
         want = {"seclab": "new scope run finding findings report wifi ctf lab ai menu", "board": "ls ssh code files info doctor serial net",
                 "phone": "send clip find mirror get push doctor", "fai": "cmd rag status unload index", "tasks": "",
-                "profile": "ai battery present auto", "tidy": "--apply", "monitors": "save", "services": "who stop-port"}
+                "profile": "ai battery present auto", "tidy": "--apply undo", "monitors": "save", "services": "who stop-port"}
         missing = [f"{tool} {sub}" for tool, subs in want.items() for sub in (subs.split() or [""])
                    if not self.re.search(rf"{self.re.escape(tool)}\b[^\n]{{0,6}}{self.re.escape(sub)}", self.run)]
         self.assertEqual(missing, [])

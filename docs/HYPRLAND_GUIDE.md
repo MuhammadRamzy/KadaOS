@@ -49,7 +49,7 @@ The **?** button in the bar's quick-tools drawer (hover the **‹** arrow) also 
 | Super + Arrows / Super + Shift + Arrows | Focus / move window |
 | Super + Alt + Arrows | Resize the window |
 | Super + Tab / Alt + Tab | Last workspace / cycle windows |
-| Super + N | Notification center with quick toggles (Super + Shift + N = do not disturb) |
+| Super + N | Control center (Super + Ctrl + N = notifications list, Super + Shift + N = do not disturb) |
 | Super + L | Lock the screen. While locked, the **number pad always types digits** (even with Num Lock off), so a numeric PIN works. Your normal keypad returns after unlocking |
 | Super + Shift + E | Power menu |
 | Ctrl + Shift + Esc | Task manager (btop) |
@@ -77,7 +77,7 @@ The notification that follows each screenshot has **Open**, **Annotate** and **S
 ### Clipboard
 | Keys | Action |
 |---|---|
-| Super + V | Clipboard history — search, preview, and paste into the window you were in (like Win + V). Images show thumbnails |
+| Super + V | Clipboard history — search, preview, and paste into the window you were in (like Win + V). Images show thumbnails. Filter by text, links or images; open a link; pin what you paste often (pins survive clearing) |
 
 You can also open it from the control center (**Clipboard**). Clear the whole history from the trash icon in that panel.
 
@@ -105,8 +105,13 @@ The bar stays quiet: things that only matter sometimes appear only while they're
 - **Always visible status:** **keep awake** (coffee cup — stops auto-lock and sleep), **power mode** (click or Super + Shift + P), and live **CPU** and **temperature** (click for the system monitor).
 - **Tray**, then the **AI** icon (blue while the model is loaded; click to ask, right-click to free the GPU).
 - **Wi-Fi:** click for the live **Wi-Fi panel** (Super + Shift + W) — pick a network right there, it updates as networks come and go. **Bluetooth** appears only while a device is connected; click it for the **Bluetooth panel**.
-- **Volume:** scroll to change, click for sound settings, right-click to mute. **Battery:** click for power settings. Brightness is in the control center and on the keyboard keys.
-- The **bell** opens the control center (Super + N; right-click for do not disturb). Everything else lives there.
+- **Volume:** scroll to change, right-click to mute, click for the Sound panel: output, microphone, and a volume for each app.
+- **Robot:** click for the Assistant panel: ask, the AI tools, the local model, and your coding agents. Right-click frees the GPU.
+- **CPU, memory, temperature** (chevron) and the orange warning: click for the System panel, which shows what uses the laptop and can close it. **Fans:** speeds are shown there; to switch between automatic and full speed, run `bash scripts/phase19-fans.sh` once (HP's firmware allows only those two, no custom speed).
+- **Clock:** calendar, timers and alarms (type "tea in 4 min"). **Sun icon:** keep awake is on; click to turn it off.
+- **Wi-Fi:** the network you're on (address, speed, signal, trust level), then saved ones, then the rest.
+- **Battery:** click for time left, power mode and health; right-click for power settings. Brightness is in the control center and on the keyboard keys.
+- The **bell** opens your notifications (right-click for do not disturb). The **sliders** icon next to it opens the control center (Super + N). Everything else lives there.
 
 ### Work profiles (Super + Ctrl + P, or Profile in the control center)
 One switch for how the laptop behaves right now. It sticks until you pick another one, even when you plug in or unplug.
@@ -157,10 +162,15 @@ notification is sorted (needs you / people / system / low); it stays on this lap
 - **While you were away:** unlock after 10 minutes or more (including after sleep) and you get the same summary, with an
   **Open inbox** button. Shorter breaks stay quiet.
 
-### Control center (Super + N or the bell)
-- **Toggles** (blue = on): Wi-Fi, Bluetooth, Night light, Pad control.
-- **One-tap actions:** Screenshot, Clipboard, AI Chat, Voice question, Find files, Dictate, Shortcuts, Power mode, Settings, Power.
-- Volume and brightness sliders, do not disturb, and your notifications.
+### Control center (Super + N or the sliders icon)
+- **Top row:** what needs you (opens the inbox) and how many notifications wait (opens the list).
+- **Switches** (blue = on), each with its live state: Wi-Fi network, Bluetooth device, Do not disturb, Microphone, Night light,
+  Keep awake, Pad control, Profile. The arrow on Wi-Fi and Bluetooth opens the full list.
+- **Volume and brightness**, **power mode** (Saver, Balanced, Performance), and the current song while something plays.
+- **Shortcuts** open tools and pages. In a page, **Esc** or **‹ Control center** goes back.
+- **Bottom row:** CPU, memory, free disk and battery. Click one for details.
+- **Pencil:** choose which switches and shortcuts show, and in what order. Saved in `~/.config/myos/control-center.json`;
+  "Back to the original layout" undoes it.
 
 ### Power menu (Super + Shift + E or the power icon)
 Lock (L), Log out (E), Sleep (S), Restart (R) and Shut down (P). Press the letter or click.
@@ -250,7 +260,7 @@ Run `bash ~/KadaOS/scripts/desktop-check.sh` inside Hyprland. It checks the conf
 ## 6. If something goes wrong
 | Problem | Fix |
 |---|---|
-| Bar disappeared or looks stuck | Run `~/.config/hypr/scripts/bar-restart.sh` |
+| Bar disappeared or looks stuck | The supervisor recovers crashes and sustained pipe stalls. To restart it manually, run `~/.config/hypr/scripts/bar-restart.sh`. See `journalctl -b -t myos-waybar` for automatic hang recovery. |
 | Keys stop working / weird state | Reload with Super + Shift + R |
 | Broken after a config edit | Run `Hyprland --verify-config` and read the error line |
 | Want GNOME back | Log out with Super + Shift + E, then pick "Ubuntu" on the login screen with the gear icon |

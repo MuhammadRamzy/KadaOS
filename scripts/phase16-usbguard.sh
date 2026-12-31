@@ -22,7 +22,7 @@ echo; echo "Allowed from now on:"; sed -E 's/ hash "[^"]*"//; s/ parent-hash "[^
 sudo install -m 600 -o root -g root "$tmp" /etc/usbguard/rules.conf
 conf=/etc/usbguard/usbguard-daemon.conf
 sudo cp -n "$conf" "$conf.myos-backup" 2>/dev/null || true
-set_opt() { sudo sed -i -E "s|^#?\s*$1=.*|$1=$2|" "$conf"; grep -q "^$1=" "$conf" || echo "$1=$2" | sudo tee -a "$conf" >/dev/null; }
+set_opt() { sudo sed -i -E "s|^#?\s*$1=.*|$1=$2|" "$conf"; sudo grep -q "^$1=" "$conf" || echo "$1=$2" | sudo tee -a "$conf" >/dev/null; }
 set_opt ImplicitPolicyTarget block
 set_opt PresentDevicePolicy apply-policy
 set_opt InsertedDevicePolicy apply-policy

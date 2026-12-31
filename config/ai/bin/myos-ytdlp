@@ -1,0 +1,5 @@
+#!/bin/sh
+# The current yt-dlp (Ubuntu's falls behind and YouTube then refuses songs with error 403); the system one without uv.
+uvx=$(command -v uvx || echo "$HOME/.local/bin/uvx")
+[ -x "$uvx" ] && exec "$uvx" -q --from 'yt-dlp[default]' yt-dlp "$@"
+exec /usr/bin/yt-dlp "$@"

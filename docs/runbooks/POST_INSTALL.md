@@ -6,17 +6,11 @@ manager while bootstrap is still active.
 1. Check the final phase and failures in `setup.log`, then run
    `bash scripts/postflight.sh`. Read `docs/HEALTH_REPORT.md` and
    `docs/INSTALL_MANIFEST.md`; a listed command does not prove its service works.
-2. Log out and back in so Docker and libvirt group membership applies. Verify
-   `docker compose version`, `docker run --rm hello-world`, `nvidia-smi`, and
-   `gh auth status`. Authenticate GitHub with `gh auth login` if needed.
-3. Attach the external HDD, inspect it with `lsblk -f`, and decide its filesystem
-   before changing partitions. Record its UUID and filesystem. Mount it at
-   `/mnt/backup-hdd` by UUID through `/etc/fstab`, using `nofail` and a short
-   device timeout so a disconnected drive cannot block boot. Verify with
-   `sudo mount -a`, `mountpoint /mnt/backup-hdd`, and `findmnt -no UUID
-   /mnt/backup-hdd`. Save that exact UUID in `~/.config/setup/hdd-uuid`.
-   Create `/mnt/backup-hdd/07-Backups` and grant your user ownership of that
-   directory only. See `BACKUP_RECOVERY.md` for the commands.
+2. Log out and back in so libvirt group membership applies. Verify
+   `sudo docker compose version`, `podman run --rm hello-world`, `nvidia-smi`, and
+   `gh auth status`. You are not in the docker group on purpose: it equals root.
+   Authenticate GitHub with `gh auth login` if needed.
+3. Plug in the external HDD and record its UUID as described in `BACKUP_RECOVERY.md`.
 4. Store `~/.config/restic/password` in the password manager and verify the
    saved copy. Create `~/.config/restic/password-backed-up` only then. Once
    the HDD is mounted, compare installed helpers in `~/Scripts` with

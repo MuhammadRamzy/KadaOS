@@ -16,6 +16,7 @@
     "custom/system",
     "custom/lockkeys",
     "custom/privacy",
+    "custom/awake",
     "group/more",
     "custom/ai",
     "network",
@@ -25,6 +26,7 @@
     "battery",
     "custom/inbox",
     "custom/notifications",
+    "custom/control",
     "custom/clock"
   ],
   "group/live": {
@@ -59,7 +61,6 @@
     "modules": [
       "custom/more",
       "tray",
-      "idle_inhibitor",
       "custom/power-profile",
       "cpu",
       "memory",
@@ -82,18 +83,20 @@
   },
   "custom/more": {
     "format": "󰅁",
-    "tooltip-format": "More: tray, keep awake, power mode, CPU, memory"
+    "tooltip-format": "More: tray, power mode, CPU, memory"
   },
   "custom/system": {
     "exec": "~/.config/hypr/scripts/bar-status.py system",
     "return-type": "json",
-    "interval": 10,
-    "on-click": "kitty --class kitty-scratch -e btop"
+    "interval": 15,
+    "on-click": "~/.local/bin/myos-panel system"
   },
   "custom/privacy": {
     "exec": "~/.config/hypr/scripts/bar-status.py privacy",
     "return-type": "json",
-    "interval": 5
+    "interval": 20,
+    "signal": 19,
+    "on-click": "~/.local/bin/myos-panel sound"
   },
   "custom/next": {
     "exec": "~/.config/hypr/scripts/bar-status.py next",
@@ -166,7 +169,7 @@
     "return-type": "json",
     "interval": 15,
     "signal": 11,
-    "on-click": "~/.local/bin/ai-menu --ask",
+    "on-click": "~/.local/bin/myos-panel assistant",
     "on-click-right": "~/.local/bin/ai-status unload"
   },
   "custom/help": {
@@ -187,25 +190,25 @@
     "on-click": "~/.local/bin/myos-panel clipboard",
     "on-click-right": "~/.config/hypr/scripts/clipboard.sh wipe"
   },
-  "idle_inhibitor": {
-    "format": "{icon}",
-    "format-icons": {
-      "activated": "󰅶",
-      "deactivated": "󰛊"
-    },
-    "tooltip-format-activated": "Keep awake: ON",
-    "tooltip-format-deactivated": "Keep awake: off (auto-lock active)"
+  "custom/awake": {
+    "exec": "~/.config/hypr/scripts/keep-awake.sh json",
+    "return-type": "json",
+    "interval": 30,
+    "signal": 16,
+    "on-click": "~/.config/hypr/scripts/keep-awake.sh toggle"
   },
   "custom/nightlight": {
     "exec": "~/.config/hypr/scripts/nightlight.sh status",
     "return-type": "json",
-    "interval": 5,
+    "interval": 60,
+    "signal": 17,
     "on-click": "~/.config/hypr/scripts/nightlight.sh"
   },
   "custom/tablet": {
     "exec": "~/.config/hypr/scripts/tablet-control.py json",
     "return-type": "json",
-    "interval": 5,
+    "interval": 60,
+    "signal": 18,
     "on-click": "~/.config/hypr/scripts/tablet-control.py toggle",
     "on-click-right": "~/.config/hypr/scripts/tablet-display.sh toggle"
   },
@@ -227,19 +230,20 @@
   "cpu": {
     "format": "󰻠 {usage}%",
     "interval": 3,
-    "tooltip-format": "CPU {usage}% · click for system monitor",
-    "on-click": "kitty --class kitty-scratch -e btop"
+    "tooltip-format": "CPU {usage}%\nClick: what is using the laptop",
+    "on-click": "~/.local/bin/myos-panel system"
   },
   "memory": {
     "format": "󰍛 {percentage}%",
-    "tooltip-format": "{used:0.1f} / {total:0.1f} GiB",
-    "on-click": "kitty --class kitty-scratch -e btop"
+    "tooltip-format": "{used:0.1f} / {total:0.1f} GiB\nClick: what is using the laptop",
+    "on-click": "~/.local/bin/myos-panel system"
   },
   "temperature": {
     "format": "󰔏 {temperatureC}°",
     "critical-threshold": 90,
     "interval": 5,
-    "tooltip": false
+    "tooltip": false,
+    "on-click": "~/.local/bin/myos-panel system"
   },
   "backlight": {
     "format": "{icon} {percent}%",
@@ -255,7 +259,7 @@
   "pulseaudio": {
     "format": "{icon}",
     "format-muted": "󰝟",
-    "tooltip-format": "{desc}  ·  {volume}%\nClick: sound settings · Right-click: mute · Scroll: volume",
+    "tooltip-format": "{desc}  ·  {volume}%\nClick: devices and apps · Right-click: mute · Scroll: volume",
     "format-icons": {
       "default": [
         "󰕿",
@@ -264,7 +268,7 @@
       ],
       "headphone": "󰋋"
     },
-    "on-click": "~/.config/hypr/scripts/settings.sh sound",
+    "on-click": "~/.local/bin/myos-panel sound",
     "on-click-right": "~/.config/hypr/scripts/osd.sh mute",
     "on-click-middle": "pavucontrol",
     "on-scroll-up": "~/.config/hypr/scripts/osd.sh vol-up",
@@ -303,7 +307,7 @@
       "󰂀",
       "󰁹"
     ],
-    "tooltip-format": "{timeTo}  ·  {power:.1f} W\nClick: battery health · right-click: power settings",
+    "tooltip-format": "{timeTo}  ·  {power:.1f} W\nClick: battery and power mode · right-click: power settings",
     "on-click": "~/.local/bin/myos-panel battery",
     "on-click-right": "~/.config/hypr/scripts/settings.sh power"
   },
@@ -324,9 +328,14 @@
       "inhibited-notification": "󰂞",
       "inhibited-none": "󰂚"
     },
-    "tooltip-format": "Notifications  (Super+N)\nRight-click: do not disturb",
+    "tooltip-format": "Notifications  (Super+Ctrl+N)\nRight-click: do not disturb",
     "on-click": "swaync-client -t -sw",
     "on-click-right": "swaync-client -d -sw"
+  },
+  "custom/control": {
+    "format": "󰘮",
+    "tooltip-format": "Control center  (Super+N)",
+    "on-click": "~/.local/bin/myos-panel control"
   },
   "custom/power": {
     "format": "󰐥",

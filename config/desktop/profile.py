@@ -121,7 +121,8 @@ def apply(name):
                                  start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             new["inhibit_pid"] = p.pid
         elif step == "release_inhibit":
-            try: os.kill(int(arg), 15)
+            try:                                          # after a reboot the number may belong to something else
+                if b"systemd-inhibit" in Path(f"/proc/{int(arg)}/cmdline").read_bytes(): os.killpg(int(arg), 15)
             except (OSError, ValueError): pass
     save(new)
     run("pkill", "-RTMIN+9", "waybar")                    # the bar's power item shows the profile

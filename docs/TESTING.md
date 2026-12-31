@@ -23,3 +23,8 @@ portals, and stub commands that block anything state-changing (`hyprctl dispatch
 Screenshots of every screen land in `$XDG_RUNTIME_DIR/myos-ui-shots/` (and `hydration-shots/`), plus crops
 of the lowest-contrast text so you can judge them. Run one app: `python3 tests/ui_audit.py chat`.
 Adding a new app: add a line to `SCENARIOS` in `tests/ui_audit.py` (what to type, what must appear).
+
+## Speed and memory
+
+`python3 tests/speed.py` (~20 s, on the live laptop, changes nothing): times each feature's command against a budget, prices the top bar's checks,
+finds leftover bar loops and adds up our resident programs. Run it after touching the bar, a resident program or a command a panel waits for.

@@ -7,8 +7,8 @@
               when it ends → back off (only if we set it) and one digest of what arrived meanwhile.
 * Secretary:  every notification is recorded and sorted (needs you / people / system / low) for the "What needs me"
               panel and the bar inbox (secretary.py). Passive D-Bus monitor; nothing leaves the laptop.
-* Health:     every 10 min: disk space, failed services, CPU temperature, low memory, backup age → notification
-              (each warning at most once every 6 h).
+* Memory:     every 10 s: warns while there is still time to act, names the biggest app and offers to close it.
+* Health:     every 10 min: backup age → notification (at most once a day). Disk, services, temperatures: watch.py.
 Config: ~/.config/local-ai/config.json → "adapt": {...}
 """
 import importlib.util, json, os, re, socket, subprocess, sys, threading, time
@@ -16,7 +16,7 @@ from pathlib import Path
 
 HOME = Path.home()
 CFG = {"ac_profile": "balanced", "battery_profile": "power-saver", "ac_hz": 165, "battery_hz": 60,
-       "dnd_on_fullscreen": True, "quiet_on_call": True, "disk_warn_pct": 90, "temp_warn_c": 95, "backup_warn_days": 7}
+       "dnd_on_fullscreen": True, "quiet_on_call": True, "backup_warn_days": 7}
 try: CFG.update(json.loads((HOME / ".config/local-ai/config.json").read_text()).get("adapt", {}))
 except Exception: pass
 def _find_hypr():
@@ -114,7 +114,7 @@ def events_loop():
     path = f"{rt}/hypr/{sig}/.socket2.sock"
     while True:
         try:
-            s = socket.socket(socket.AF_UNIX); s.connect(path); buf = b""
+            s = socket.socket(socket.AF_UNIX); s.connect(path); buf = b""; active = ""
             while True:
                 chunk = s.recv(4096)
                 if not chunk: break
@@ -127,6 +127,11 @@ def events_loop():
                         time.sleep(0.5); set_hz(on_ac())          # a reload resets the rate to the config value
                     if line.startswith("configreloaded>>"):       # …and drops the Ubuntu mouse/touchpad/keyboard settings
                         sh(str(HOME / ".config/hypr/scripts/gnome-sync.sh"), "apply")
+                    # looking at WhatsApp, Gmail… (focus or a tab change): its messages leave the inbox
+                    if line.startswith("activewindowv2>>"): active = line[16:].removeprefix("0x")
+                    title = line[14:].partition(",")[2] if line.startswith("activewindow>>") else ""
+                    if line.startswith("windowtitlev2>>") and active and line[15:].removeprefix("0x").startswith(active + ","): title = line.partition(",")[2]
+                    if title and _secretary().app_opened(title): sh("pkill", "-RTMIN+13", "waybar")
                     if line.startswith("fullscreen>>"):
                         # true fullscreen only (2); Super+M "maximize" (1) also fires this event
                         try: QUIET["fullscreen"] = json.loads(sh("hyprctl", "activewindow", "-j").stdout or "{}").get("fullscreen", 0) == 2
@@ -142,7 +147,8 @@ _qlock = threading.Lock()
 CALL_APPS = re.compile(r"chrom|firefox|teams|zoom|discord|slack|skype|meet|webex|telegram|signal|whatsapp|obs", re.I)
 
 def _secretary():
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path: sys.path.insert(0, here)
     import secretary; return secretary
 
 def _probe():
@@ -165,6 +171,8 @@ def in_call():
     cam, rec = _slow["cam"], _slow["rec"]
     try:
         tmp = PRIVACY.with_suffix(".tmp"); tmp.write_text(json.dumps({"t": time.time(), "mic": mic, "cam": cam, "rec": rec})); os.replace(tmp, PRIVACY)
+        if (mic, cam, rec) != _slow.get("shown", ([], [], [])): sh("pkill", "-RTMIN+19", "waybar")      # the bar's dot, at once
+        _slow["shown"] = (mic, cam, rec)
     except OSError: pass
     return bool(cam or rec or [a for a in mic if CALL_APPS.search(a)])
 
@@ -230,27 +238,61 @@ def supervised(fn):
             time.sleep(5)
     return run
 
+# ── memory ──
+def memory_short(meminfo, pressure):
+    """Why memory is about to run out, or "". meminfo/pressure: the text of /proc/meminfo and /proc/pressure/memory."""
+    mi = {l.split(":")[0]: int(l.split()[1]) for l in meminfo.splitlines() if ":" in l}
+    free = 100 * mi["MemAvailable"] / mi["MemTotal"]
+    swap = 100 - 100 * mi["SwapFree"] / mi["SwapTotal"] if mi.get("SwapTotal") else 100
+    m = re.search(r"some avg10=([\d.]+)", pressure); stall = float(m[1]) if m else 0
+    if free < 20 and swap > 70 or free < 10: return f"{free:.0f}% of memory is free and swap is {swap:.0f}% full."
+    if stall >= 20 and free < 25: return f"Programs spend {stall:.0f}% of their time waiting for memory."
+    return ""
+
+CGROUP = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
+def scope_name(unit, cwd, cmdline):
+    """What to call a terminal tab or a job. An app started from a terminal (VS Code, Claude) sandboxes its processes: cwd is /proc/…"""
+    if cwd.startswith("/proc/") and cmdline: return Path(re.split(r"[\0 ]", cmdline)[0]).name + " (from a terminal)"
+    return ("the job in " if unit.startswith("job-") else "the terminal in ") + (Path(cwd).name or "/")
+
+def biggest_apps(root=CGROUP):
+    """[(unit, name, bytes)] of apps, terminal tabs and jobs, most RAM + swap first. The desktop itself isn't in here."""
+    found = []
+    for d in [*root.rglob("*.scope"), *root.rglob("job-*.service")]:
+        try:
+            size = int(re.search(r"^anon (\d+)", (d / "memory.stat").read_text(), re.M)[1]) + int((d / "memory.swap.current").read_text())
+            m = re.match(r"app-(.+)-\d+\.scope$", d.name)
+            if m: name = m[1].replace("\\x2d", "-").split(".")[-1]
+            else:            # a terminal tab or a job: the folder its biggest program works in says which one
+                pids = (d / "cgroup.procs").read_text().split()
+                pid = max(pids, key=lambda p: int(_rd(f"/proc/{p}/statm", "0 0").split()[1]), default="self")
+                name = scope_name(d.name, os.readlink(f"/proc/{pid}/cwd"), _rd(f"/proc/{pid}/cmdline", ""))
+            found.append((d.name, name, size))
+        except (OSError, TypeError, ValueError, IndexError): continue
+    return sorted(found, key=lambda a: -a[2])
+
+def biggest_app(root=CGROUP): return next(iter(biggest_apps(root)), None)
+
+def memory_loop():
+    helper = HOME / ".config/hypr/scripts/notify-action.py"
+    while True:
+        why = memory_short(Path("/proc/meminfo").read_text(), _rd("/proc/pressure/memory"))
+        if not why: time.sleep(10); continue
+        big = biggest_app(); acts = ["show=Show memory use"]
+        if big:
+            why += f" {big[1]} uses the most: {big[2] / 1e9:.1f} GB."; acts.insert(0, f"close=Close {big[1]}")
+        pick = sh(str(helper), "--critical", "-i", "dialog-warning-symbolic", "-t", "60", "Memory is running out",
+                  why + " Save your work and close something big, or the laptop may stop an app to stay responsive.", *acts).stdout.strip()
+        if pick == "close": sh("systemctl", "--user", "stop", "--", big[0])
+        elif pick == "show": subprocess.Popen([str(HOME / ".local/bin/myos-panel"), "system"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(60 if pick == "close" else 300)
+
 # ── health ──
 def health_loop():
+    """Backups. Disk, failed services and temperatures belong to watch.py (one warning each, not two)."""
     time.sleep(90)
     while True:
         try:
-            st = os.statvfs("/"); used = 100 - st.f_bavail * 100 / st.f_blocks
-            if used > CFG["disk_warn_pct"]:
-                notify("Disk almost full", f"/ is {used:.0f}% used. Try: docker system prune, or clean ~/Downloads.", "disk", urgency="critical")
-            failed = (sh("systemctl", "--failed", "--no-legend", "--plain").stdout + sh("systemctl", "--user", "--failed", "--no-legend", "--plain").stdout).split("\n")
-            failed = [l.split()[0] for l in failed if l.strip()]
-            if failed: notify("Service failed", ", ".join(failed[:4]) + "\nCheck: systemctl status " + failed[0], "failed:" + ",".join(failed))
-            temps = []
-            for z in Path("/sys/class/thermal").glob("thermal_zone*"):
-                try:
-                    if (z / "type").read_text().strip() in ("x86_pkg_temp", "TCPU", "acpitz"): temps.append(int((z / "temp").read_text()) / 1000)
-                except Exception: pass
-            if temps and max(temps) >= CFG["temp_warn_c"]:
-                notify("Running hot", f"CPU at {max(temps):.0f}°C. Check vents / switch to balanced (Super+Shift+P).", "temp", every=1800, urgency="critical")
-            mi = dict(l.split(":")[0:2] for l in Path("/proc/meminfo").read_text().splitlines())
-            avail = int(mi["MemAvailable"].split()[0]) / int(mi["MemTotal"].split()[0])
-            if avail < 0.07: notify("Memory nearly full", f"Only {avail * 100:.0f}% RAM free. Close heavy apps (btop: Ctrl+Shift+Esc).", "mem", every=1800)
             marker = HOME / ".local/state/setup/last-backup"
             if marker.exists():
                 days = (time.time() - marker.stat().st_mtime) / 86400
@@ -260,6 +302,6 @@ def health_loop():
         time.sleep(600)
 
 if __name__ == "__main__":
-    for f in (power_loop, events_loop, health_loop, quiet_loop, notif_loop):
+    for f in (power_loop, events_loop, memory_loop, health_loop, quiet_loop, notif_loop):
         threading.Thread(target=supervised(f), daemon=True, name=f.__name__).start()
     while True: time.sleep(3600)

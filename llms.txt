@@ -1,0 +1,14 @@
+# KadaOS
+
+> A Linux workstation setup (Ubuntu + Hyprland) with a local AI assistant, a one-box launcher, coding-agent tools and a security lab.
+> Written to be read by coding agents: take single ideas and rebuild them for another machine; installing it is optional.
+
+## Start here
+- [Build your own with your agent](docs/BUILD_WITH_YOUR_AGENT.md): prompt, rules, and a catalogue of ideas with code, dependencies and safety boundaries
+- [Rules for agents changing this repo](AGENTS.md)
+
+## More
+- [Guides](docs/INDEX.md)
+- [Adapting an installed KadaOS](docs/ADAPTING.md)
+- [Decisions and reasons](docs/decisions/)
+- [Tests](docs/TESTING.md)

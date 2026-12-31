@@ -21,7 +21,7 @@ APPS = {
     'slack': (['slack'], r'(?i)slack'),
     'terminal': (['ptyxis', '--new-window'], r'(?i)org.gnome.ptyxis'),
     'btop': (['kitty', '--class', 'flow-btop', '-e', 'btop'], r'flow-btop'),
-    'seclab': (['kitty', '--class', 'flow-seclab', '--hold', '-e', str(Path.home() / '.local/bin/seclab'), 'list'], r'flow-seclab'),
+    'seclab': (['kitty', '--class', 'flow-seclab', '-e', str(Path.home() / '.local/bin/seclab'), 'menu'], r'flow-seclab'),
     'wifi': (['kitty', '--class', 'flow-wifi', '--hold', '-e', str(Path.home() / '.local/bin/seclab'), 'wifi'], r'flow-wifi'),
 }
 PROFILES = {'Coding': ['code', 'terminal', 'terminal'],

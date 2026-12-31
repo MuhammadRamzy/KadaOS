@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -e
+root="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+if [[ -d "$root/runtime/usr/lib/python3/dist-packages/skyfield" ]] && ! /usr/bin/python3 -c 'import skyfield' 2>/dev/null; then
+    export PYTHONPATH="$root/runtime/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
+fi
+exec /usr/bin/python3 "$root/space.py" "$@"

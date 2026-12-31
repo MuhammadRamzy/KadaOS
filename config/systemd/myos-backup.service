@@ -1,0 +1,10 @@
+[Unit]
+Description=KadaOS backup to the external HDD (restic, encrypted)
+
+[Service]
+Type=oneshot
+# Skipped (not failed) unless: the HDD is plugged in, the restic password has been saved elsewhere, and the last backup is over 20 h old.
+ExecCondition=/bin/sh -c 'mountpoint -q "/run/media/$$USER/Common Files" && test -f "$$HOME/.config/restic/password-backed-up" && ! find "$$HOME/.local/state/setup/last-backup" -mmin -1200 2>/dev/null | grep -q .'
+ExecStart=%h/Scripts/backup.sh
+Nice=15
+IOSchedulingClass=idle

@@ -45,7 +45,7 @@ class Battery(unittest.TestCase):
         self.assertAlmostEqual(t["per_year"], 4.0, delta=0.1); self.assertAlmostEqual(t["per_100_cycles"], 2.0)
         self.assertAlmostEqual(bat.projection(96.0, t), 4.0, delta=0.2)
         self.assertIsNone(bat.trend(h[:1]), "one sample: no trend yet")
-        self.assertEqual(bat.trend([h[0], {"day": "2026-01-10", "health": 99.0, "cycles": 5}])["per_year"], 0.0, "under 30 days: too early")
+        self.assertEqual(bat.trend([h[0], {"day": "2026-02-05", "health": 95.1, "cycles": 35}])["per_year"], 0.0, "under 90 days: too early")
         self.assertIsNone(bat.projection(78.0, t), "already worn")
         self.assertEqual(bat.verdict(97), "Like new"); self.assertTrue(bat.verdict(70).startswith("Worn"))
 

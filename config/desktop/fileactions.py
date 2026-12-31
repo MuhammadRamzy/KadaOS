@@ -316,7 +316,7 @@ def run_gui(paths):
             Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
             Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
             Win(self).present()
-    App().run([])
+    import gpu; gpu.integrated(App()).run([])
 
 def main(argv):
     paths = [a for a in argv if os.path.exists(a)]

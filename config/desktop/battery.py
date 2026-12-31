@@ -70,7 +70,7 @@ def trend(h):
     days = (time.mktime(time.strptime(b["day"], "%Y-%m-%d")) - time.mktime(time.strptime(a["day"], "%Y-%m-%d"))) / 86400
     lost = a["health"] - b["health"]
     cyc = (b.get("cycles") or 0) - (a.get("cycles") or 0)
-    if days < 30 or lost <= 0: return {"per_year": 0.0, "per_100_cycles": 0.0, "days": int(days)}
+    if days < 90 or lost <= 0: return {"per_year": 0.0, "per_100_cycles": 0.0, "days": int(days)}
     return {"per_year": round(lost / days * 365, 1), "per_100_cycles": round(lost / cyc * 100, 1) if cyc > 0 else None, "days": int(days)}
 
 
@@ -109,7 +109,7 @@ def main(argv=None):
     t = r["trend"]
     if not t: print("Trend: building up (one sample a day)")
     else:
-        print(f"Trend over {t['days']} days: " + (f"−{t['per_year']}% a year" if t["per_year"] else "no measurable loss")
+        print(f"Trend: only {t['days']} days of history, it needs about 90" if t["days"] < 90 else f"Trend over {t['days']} days: " + (f"−{t['per_year']}% a year" if t["per_year"] else "no measurable loss")
               + (f" · about {r['years_to_worn']} years to {WORN}%" if r["years_to_worn"] else ""))
     return 0
 

@@ -3,7 +3,7 @@
 #   bar.sh on | off | auto   set the mode (auto = hidden, shows when the mouse touches the top edge)
 #   bar.sh toggle            show/hide (Super+Shift+B)
 #   bar.sh start             apply the saved mode (run at login)
-# A supervisor restarts waybar if it ever crashes, so the bar can't silently go missing.
+# The supervisor restarts Waybar after a crash or a blocked main loop.
 MODE_FILE="$HOME/.config/hypr/bar-mode"
 RT="${XDG_RUNTIME_DIR:-/tmp}"; AUTO_CFG="$RT/waybar-auto.json"; SUP_PID="$RT/bar-supervisor.pid"; WATCH_PID="$RT/bar-watch.pid"
 mode=$(cat "$MODE_FILE" 2>/dev/null || echo on)
@@ -31,16 +31,42 @@ apply() {
 case ${1:-start} in
   on|off|auto) mode=$1; echo "$mode" > "$MODE_FILE"; apply
                notify-send -a KadaOS -t 1500 -i view-reveal-symbolic "Top bar" "Mode: $mode" 2>/dev/null ;;
-  toggle) [ "$mode" = on ] && exec "$0" off || exec "$0" on ;;
+  toggle) if [ "$mode" = on ]; then exec "$0" off; else exec "$0" on; fi ;;
   start) apply ;;
   supervise)
-    shift; echo $$ > "$SUP_PID"; trap 'kill "$wb" 2>/dev/null; exit 0' TERM INT
+    shift; echo $$ > "$SUP_PID"
+    wb='' timer=''
+    trap 'kill ${timer:+"$timer"} ${wb:+"$wb"} 2>/dev/null; exit 0' TERM INT
     fails=0
     while :; do
-      t0=$(date +%s); waybar "$@" >/dev/null 2>&1 & wb=$!; wait "$wb"
-      # crashed: restart; back off if it keeps dying right away (broken config) instead of spinning
-      [ $(( $(date +%s) - t0 )) -lt 10 ] && fails=$((fails + 1)) || fails=0
-      [ "$fails" -ge 5 ] && { notify-send -a KadaOS -u critical "Top bar keeps crashing" "Run: waybar  (in a terminal) to see why"; sleep 60; fails=0; }
+      t0=$SECONDS; waybar "$@" >/dev/null 2>&1 & wb=$!
+      blocked_since='' hung=0
+      while kill -0 "$wb" 2>/dev/null; do
+        sleep 5 & timer=$!
+        wait "$timer"; timer=
+        { reason=$(<"/proc/$wb/wchan"); } 2>/dev/null || break
+        # Waybar's main thread does not normally spend seconds writing to a full pipe.
+        if [[ $reason != *pipe_write ]]; then
+          blocked_since=
+          continue
+        fi
+        blocked_since=${blocked_since:-$SECONDS}
+        if (( SECONDS - blocked_since >= 15 )); then
+          if kill -KILL "$wb" 2>/dev/null; then
+            hung=1
+            logger -t myos-waybar "Restarting Waybar (PID $wb): main thread blocked writing to a pipe"
+          fi
+          break
+        fi
+      done
+      wait "$wb" 2>/dev/null; wb=
+      # Back off after repeated startup failures or freezes soon after launch.
+      if (( SECONDS - t0 < 10 || (hung && SECONDS - t0 < 60) )); then
+        fails=$((fails + 1))
+      else
+        fails=0
+      fi
+      [ "$fails" -ge 5 ] && { notify-send -a KadaOS -u critical "Top bar keeps failing" "Run: waybar  (in a terminal) to see why"; sleep 60; fails=0; }
       sleep 2
     done ;;
   watch)

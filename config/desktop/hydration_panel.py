@@ -1,6 +1,7 @@
 """Native Hydration controls, using KadaOS's existing libadwaita/Graphite theme."""
 from datetime import datetime
 import subprocess
+import threading
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
@@ -94,7 +95,7 @@ class Panel(Adw.ApplicationWindow):
         startup_row.add_suffix(self.startup)
         startup_row.set_activatable_widget(self.startup)
         self.startup.set_active(subprocess.run(["systemctl", "--user", "is-enabled", "--quiet",
-            "myos-hydration.service"], check=False).returncode == 0)
+            "myos-hydration.service"], check=False, timeout=3).returncode == 0)
         self.startup.connect("state-set", self.set_startup)
         expand.add_row(startup_row)
         clear_row = Adw.ActionRow(title="Local history", subtitle="Automatically removed after 30 days")
@@ -136,12 +137,14 @@ class Panel(Adw.ApplicationWindow):
         self.toast.add_toast(Adw.Toast(title=text))
 
     def start_service(self, *_):
-        try:
-            subprocess.run(["systemctl", "--user", "start", "myos-hydration.service"],
-                           check=True, capture_output=True, timeout=8)
-        except (OSError, subprocess.SubprocessError):
-            self.message("Could not start reminders. Check the Hydration guide for recovery steps.")
-        self.refresh()
+        def done(ok):
+            if not ok: self.message("Could not start reminders. Check the Hydration guide for recovery steps.")
+            self.refresh(); return False
+        def work():     # up to 8 s: never on the UI thread
+            try: ok = subprocess.run(["systemctl", "--user", "start", "myos-hydration.service"], capture_output=True, timeout=8).returncode == 0
+            except (OSError, subprocess.SubprocessError): ok = False
+            GLib.idle_add(done, ok)
+        threading.Thread(target=work, daemon=True).start()
 
     def act(self, action, message=None):
         try:
@@ -228,4 +231,4 @@ def run():
             window = Panel(app)
         window.present()
     app.connect("activate", activate)
-    app.run([])
+    import gpu; gpu.integrated(app).run([])

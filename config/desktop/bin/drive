@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# drive: the external HDD (docs/STORAGE.md).
+#   drive eject            finish writing, unmount and power it off: then it's safe to unplug
+#   drive repair [DEV]     clear NTFS's "dirty" mark after an unclean unplug (asks for your password), mount it, back up
+#   drive remind           "backup finished" notification with an Eject button (backup.sh runs this)
+#   drive event NAME DEV   udiskie's hook: explains a drive that can't mount and offers Repair
+set -uo pipefail
+notify="$HOME/.config/hypr/scripts/notify-action.py"
+say() { echo "$1: $2"; [ -t 1 ] || notify-send -a Drive -i drive-harddisk-symbolic "$1" "$2"; }
+hdd() { local u; read -r u < "$HOME/.config/setup/hdd-uuid" 2>/dev/null && readlink -e "/dev/disk/by-uuid/$u"; }
+mounted() { findmnt -nro TARGET -S "$1" >/dev/null; }
+# only a USB NTFS partition: never an internal (Windows) disk
+usb_ntfs() { [ -b "$1" ] && [ "$(lsblk -dnro FSTYPE "$1")" = ntfs ] && [ "$(lsblk -dnro TRAN "/dev/$(lsblk -dnro PKNAME "$1")")" = usb ]; }
+
+case "${1:-}" in
+  eject)
+    dev="$(hdd)" || { say "Nothing to eject" "The external HDD isn't plugged in."; exit 0; }
+    if mounted "$dev"; then
+      sync -f "$(findmnt -nro TARGET -S "$dev" | head -1 | sed 's/\\x20/ /g')"
+      if ! err="$(udisksctl unmount -b "$dev" 2>&1)"; then
+        who="$(fuser -m "$dev" 2>/dev/null | xargs -r -n1 ps -o comm= -p | sort -u | paste -sd, )"
+        say "Don't unplug the HDD yet" "$([ -n "$who" ] && echo "In use by: $who. Close it and eject again." || echo "$err")"; exit 1
+      fi
+    fi
+    udisksctl power-off -b "$dev" >/dev/null 2>&1
+    say "Safe to unplug" "The external HDD is ejected.";;
+  repair)
+    dev="${2:-$(hdd)}"
+    usb_ntfs "$dev" || { echo "No external NTFS drive to repair${dev:+ at $dev}."; exit 1; }
+    mounted "$dev" && { echo "$dev is mounted and working: nothing to repair."; exit 0; }
+    command -v ntfsfix >/dev/null || { echo "ntfsfix is missing: sudo apt install ntfs-3g"; exit 1; }
+    echo "Repairing $dev. Files being written when it was unplugged may be lost; the rest is kept."
+    sudo ntfsfix -d "$dev" && udisksctl mount -b "$dev" || { echo "Not repaired. In Windows, run: chkdsk X: /f"; exit 1; }
+    systemctl --user start --no-block myos-backup.service 2>/dev/null
+    echo "Done. When you next start Windows, run chkdsk X: /f on it once for a full check.";;
+  remind)
+    [ "$("$notify" -i drive-harddisk-symbolic -t 60 "Backup finished" "Eject the HDD before you unplug it." eject="Eject now")" = eject ] && exec "$0" eject;;
+  event)
+    dev="${3:-}"; [ "${2:-}" = device_added ] && usb_ntfs "$dev" || exit 0
+    for _ in $(seq "${DRIVE_WAIT:-8}"); do mounted "$dev" && exit 0; sleep 1; done      # give udiskie time to mount it
+    journalctl -k -b -n 200 --no-pager -o cat | grep -F "ntfs3(${dev#/dev/})" | tail -1 | grep -q "volume is dirty" || exit 0
+    [ "$("$notify" --critical -i drive-harddisk-symbolic -t 120 "The external drive needs a repair" \
+      "It was unplugged without ejecting, so it can't be opened and backups are paused." repair=Repair)" = repair ] &&
+      exec ptyxis --new-window -T "Repair drive" -- bash -c '"$0" repair "$1"; echo; read -r -p "Enter to close " _' "$0" "$dev";;
+  *) sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 2;;
+esac
+exit 0

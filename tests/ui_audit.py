@@ -44,8 +44,8 @@ SCENARIOS = {
         ("git status", ["Run in a terminal: git status"], []),
         ("make the screen dimmer", ["Search Google for “make the screen dimmer”"], ["Run in a terminal: make the screen dimmer"]),
         ("volume 30", ["Set volume to 30 %"], []),
-        ("timer 10 min tea", ["Timer: 10 min · tea"], []),
-        ("remind me in 20 min to call Ali", ["Remind me in 20 min: call Ali"], []),
+        ("timer 10 min tea", ["(in 10 min) · tea"], []),
+        ("remind me in 20 min to call Ali", ["(in 20 min) · call Ali"], []),
         ("kill 3000", ["Stop what's using port 3000"], []),
         ("volume", ["Type a value: volume 30"], []),
         ("nmap", ["Security tool: nmap", "Security recipe: Quick port scan (top 100)"], []),
@@ -56,7 +56,8 @@ SCENARIOS = {
         ("hyprland", ["Edit: Shortcuts and window rules (Hyprland)"], []),
     ]),
     "cheatsheet": ("cheatsheet", ["cheatsheet.py"], None, 2.0, [
-        ("pad control", ["Pad control on/off"], []),
+        ("zzzz", ["No matching shortcuts"], ["Pad control on/off"]),
+        ("pad control", ["Pad control on/off"], ["No matching shortcuts"]),      # the search box is still there to correct it
     ]),
     "picker-list": ("pick", ["pick.py", "--list", "--title", "Sample menu"], "Alpha\tfolder-symbolic\tfirst\nBravo\nCharlie\n", 1.5, [
         ("bra", ["Bravo"], ["Alpha", "Charlie"]),
@@ -66,6 +67,14 @@ SCENARIOS = {
         ("tile 4", ["Tile 4"], ["Tile 1"]),
     ]),
     "picker-input": ("pick", ["pick.py", "--input", "--title", "Rename file"], None, 1.5, []),
+    "panel-control": ("panel", ["panel.py", "control"], None, 3.0, []),
+    "panel-control-edit": ("panel", ["panel.py", "control"], None, 3.0, []),
+    "panel-control-back": ("panel", ["panel.py", "control"], None, 3.0, []),
+    "never-freezes-a": ("panel", ["panel.py", "control"], None, 1.0, []),
+    "never-freezes-b": ("panel", ["panel.py", "control"], None, 1.0, []),
+    "panel-sound": ("panel", ["panel.py", "sound"], None, 2.5, []),
+    "panel-system": ("panel", ["panel.py", "system"], None, 3.0, []),
+    "panel-assistant": ("panel", ["panel.py", "assistant"], None, 2.5, []),
     "panel-wifi": ("panel", ["panel.py", "wifi"], None, 2.5, []),
     "panel-bluetooth": ("panel", ["panel.py", "bluetooth"], None, 2.5, []),
     "panel-clipboard": ("panel", ["panel.py", "clipboard"], None, 2.5, [
@@ -98,16 +107,28 @@ SCENARIOS = {
     "chat-sample-conversation": ("chat", ["chat.py"], None, 3.5, []),
     "hydration": ("hydration_panel", ["hydration.py"], None, 1.5, []),
 }
-# run only when named (python3 tests/ui_audit.py launcher-live-ai): they use the real local AI, whose answers vary
+# run only when named (python3 tests/ui_audit.py launcher-live-ai): they use the real local AI, whose answers vary; the long wait is the model loading from disk
+SLOW = 1.0            # seconds every tool takes in "never-freezes-*" (two halves of the pages, so they can run side by side)
+STALL = 0.6           # the longest the window may stop responding (building a big page off-screen takes up to ~0.4 s)
+NO_CLICK = ("wifi", "bluetooth")       # these talk to the real NetworkManager / BlueZ over the system bus: never click there
+
 EXTRA_SCENARIOS = {
-    "launcher-live-ai": ("run", ["run.py"], None, 8.0, [("make the screen dimmer", ["✦ Brightness down"], ["Run in a terminal: make the screen dimmer"])]),
+    "launcher-live-ai": ("run", ["run.py"], None, 22.0, [("make the screen dimmer", ["✦ Brightness down"], ["Run in a terminal: make the screen dimmer"])]),
 }
 MUST_SEE_ON_OPEN = {
+    "panel-control": ["Control center", "Needs you", "1 waiting on you", "Notifications", "3 unread", "Sample Wi-Fi", "Sample headphones", "Microphone", "Muted",
+                      "Keep awake", "Profile", "42%", "51%", "Balanced", "Sample Song · Sample Artist", "Screenshot", "Projects", "Storage", "Memory", "Free disk"],
+    "panel-sound": ["Output", "Speaker", "Headset", "Microphone", "Built-in mic", "36%", "Muted", "Apps playing", "Chrome · Lofi radio", "Sound settings"],
+    "panel-system": ["Processor", "Memory", "Disk", "free of", "Every process"],
+    "panel-assistant": ["Open chat", "Dictate", "New agent", "Local model", "Coding agents", "Claude · webshop", "Needs you", "Codex · api-server"],
+    "panel-calendar": ["Nothing coming up", "Timers and alarms", "Tea", "5 min"],
+    "panel-control-edit": ["Switches", "Shortcuts", "Agent tasks", "Back to the original layout"],
+    "panel-control-back": ["Control center", "Storage", "26.8 GB free"],
     "launcher": ["Search anything, or just say what you want", "ESSENTIALS", "Clipboard history", "TIP", "Esc close"],
     "picker-list": ["Sample menu", "Alpha", "Bravo"], "picker-grid": ["Sample grid", "Tile 6"],
-    "picker-input": ["Rename file"], "panel-clipboard": ["Hello from the sandbox clipboard"],
-    "chat": ["What can I do for you?", "Ask anything"], "hydration": ["Reminder service is offline"],
-    "chat-sample-conversation": ["Sandbox sample chat", "Show me a table and a command", "rg", "search", "echo hello"],
+    "picker-input": ["Rename file"], "panel-clipboard": ["Hello from the sandbox clipboard", "All", "Links", "Images", "Pinned address"],
+    "chat": ["What can I do for you?", "Ask anything", "Claude · webshop is waiting for you", "Explain my screen", "Free up space"], "hydration": ["Reminder service is offline"],
+    "chat-sample-conversation": ["Sandbox sample chat", "Show me a table and a command", "rg", "search", "echo hello", "Free all of it", "Open Storage"],
     "file-actions": ["sample.png"],
     "panel-remote": ["Remote", "pi5", "jetson", "pi-zero", "Raspberry Pi 5", "48 °C", "4 devices · 2 online"],
     "panel-remote-empty": ["No devices yet", "Find devices"],
@@ -117,13 +138,13 @@ MUST_SEE_ON_OPEN = {
     "panel-remote-add": ["Add a device", "Device password", "Add device"],
     "panel-remote-detail": ["pi5", "Raspberry Pi 5", "via USB cable", "48 °C", "Terminal", "VS Code", "Files", "Serial console",
                             "Mount as a folder", "Send a file", "Open a device port", "Edit details", "Reboot", "Remove"],
-    "panel-phone": ["Phone", "Pixel 8", "Connected over Wi-Fi · 64% · charging", "Send files", "Send clipboard", "Find phone",
+    "panel-phone": ["Phone", "Pixel 8", "Connected over Wi-Fi · 5G · 64% · charging", "Message or link", "Browse the phone's files", "Send files", "Send clipboard", "Find phone",
                     "Mirror screen", "Received files", "Copy the phone's latest download", "Send alerts", "When the laptop is locked"],
-    "panel-phone-away": ["Pixel 8", "Not reachable", "Open KDE Connect on the phone", "Add devices by IP → 192.168.1.20"],
+    "panel-phone-away": ["Pixel 8", "Not reachable", "2 waiting for the phone", "report.pdf, Buy milk", "Cancel", "go out when the phone is back", "Open KDE Connect on the phone", "Add devices by IP → 192.168.1.20"],
     "panel-phone-setup": ["Set up your phone", "Set up"],
-    "panel-battery": ["Battery", "92%", "Good · holds 64.5 of 70.1 Wh it had when new", "Right now", "Charge cycles", "312",
+    "panel-battery": ["Battery", "62%", "Discharging · 10 W · about 4 h 5 min left", "Balanced", "Health 92%", "Good · holds 64.5 of 70.1 Wh it had when new", "Charge cycles", "312",
                       "about 4.1 years until 80 %", "Make it last"],
-    "panel-projects": ["Projects", "4 repos · 2 need attention", "Needs attention", "webshop", "main · 3 changed · ↑2 to push · 2 h ago",
+    "panel-projects": ["Projects", "5 repos · 3 need attention", "49 commits only on this laptop", "Search repos", "Needs attention", "webshop", "main · 3 changed · ↑2 to push · 2 h ago",
                        "api-server", "CI failing", "Up to date", "notes"],
     "panel-services": ["Services", "Listening", ":3000  node", "vite --port 3000", "local only", ":11434  ollama", "local AI models",
                        "Docker", "webshop", "all 2 running", "searxng"],
@@ -132,7 +153,7 @@ MUST_SEE_ON_OPEN = {
                     "Working · codex · api-server", "Done", "Rename the config loader"],
     "panel-security": ["Security", "1 thing to fix soon", "10 good · 2 worth fixing · 1 fix soon", "To look at", "Disk encryption",
                        "Admin without a password", "Looking good", "Firewall", "SSH key"],
-    "panel-storage": ["Storage", "26.8 GB free", "Free up 13.8 GB", "Docker build cache", "npm download cache",
+    "panel-storage": ["Tidy Downloads", "42 files to sort", "30 → Documents", "Undo", "Every day by itself", "Storage", "26.8 GB free", "Free up 13.8 GB", "Docker build cache", "npm download cache",
                       "Chrome's disk cache", "Needs your password", "Downloaded system packages", "Big files in Downloads",
                       "Find duplicate files"],
     "panel-remote-edit": ["Edit pi5", "Address (name.local or IP)", "Project folder on the device", "Save"],
@@ -168,7 +189,10 @@ def build_sandbox(base):
         "updated": now, "messages": [
             {"role": "user", "content": "Show me a table and a command", "time": now - 50},
             {"role": "assistant", "time": now - 40, "content":
-             "| Tool | Use |\n|---|---|\n| rg | search |\n| fd | find |\n\n```sh\necho hello\n```\n\nSee https://example.com"}]}))
+             "| Tool | Use |\n|---|---|\n| rg | search |\n| fd | find |\n\n```sh\necho hello\n```\n\nSee https://example.com"},
+            {"role": "user", "content": "Free up space", "time": now - 30},
+            {"role": "assistant", "time": now - 20, "steps": [{"tool": "check", "args": {"what": "disk"}, "label": "checking disk", "status": "done", "out": "- npm download cache: 927 MB (`npm`)"}],
+             "content": "22.5 GB free of 267.2 GB (86% used). 927 MB can be freed safely (these come back by themselves when needed):\n- npm download cache: 927 MB (`npm`)"}]}))
     (home / ".local/bin/myos-hydration").write_text("#!/bin/sh\nexit 1\n")
     (home / ".local/bin/myos-hydration").chmod(0o755)
     (base / "sample.png").write_bytes(subprocess.run([sys.executable, "-c",
@@ -188,8 +212,27 @@ def build_sandbox(base):
     write("seclab", f'[ "$1" = recipes ] && exec python3 "{ROOT / "config/security/seclab"}" recipes; echo "BLOCKED seclab $*" >> "{log}"\n')
     (home / ".local/bin/seclab").write_text(f'#!/bin/sh\nexec "{stub}/seclab" "$@"\n'); (home / ".local/bin/seclab").chmod(0o755)
     # read-only state queries the launcher shows ("Do not disturb: on now", "Connected: <Wi-Fi>"): canned, not blocked
-    write("swaync-client", f'case " $* " in *" -D "*) echo false;; *) echo "BLOCKED swaync-client $*" >> "{log}";; esac\n')
-    write("nmcli", f'case " $* " in *" con show --active "*) echo "Sample Wi-Fi:802-11-wireless";; *) echo "BLOCKED nmcli $*" >> "{log}";; esac\n')
+    write("swaync-client", f'case " $* " in *" -D "*) echo false;; *" -c "*) echo 3;; *) echo "BLOCKED swaync-client $*" >> "{log}";; esac\n')
+    write("nmcli", f'case " $* " in *" con show --active "*) echo "Sample Wi-Fi:802-11-wireless";; " radio wifi ") echo enabled;; *) echo "BLOCKED nmcli $*" >> "{log}";; esac\n')
+    # the control center's readings; anything that would change something is still blocked
+    for tool, read, says in (("wpctl", "get-volume @DEFAULT_AUDIO_SINK@", "Volume: 0.42"), ("wpctl", "get-volume @DEFAULT_AUDIO_SOURCE@", "Volume: 0.36 [MUTED]"),
+                             ("bluetoothctl", "show", "Powered: yes"), ("bluetoothctl", "devices Connected", "Device AA:BB:CC:DD:EE:FF Sample headphones"),
+                             ("powerprofilesctl", "get", "balanced"), ("brightnessctl", "-m", "panel,backlight,51,51%,100")):
+        old = (stub / tool).read_text().removeprefix("#!/bin/sh\n")
+        write(tool, f'[ "$*" = "{read}" ] && {{ echo "{says}"; exit 0; }}\n{old}')
+    write("playerctl", f'[ "$1" = metadata ] && printf "Playing\\tSample Song\\tSample Artist\\n" || echo "BLOCKED playerctl $*" >> "{log}"\n')
+    node = lambda i, cls, name, vol, mute=False, **p: {"id": i, "info": {"props": {"media.class": cls, "node.name": name, **p}, "params": {"Props": [{"channelVolumes": [vol], "mute": mute}]}}}
+    (base / "pw.json").write_text(json.dumps([node(1, "Audio/Sink", "spk", 0.047, **{"node.nick": "Speaker"}), node(2, "Audio/Sink", "hs", 1, **{"node.nick": "Headset"}),
+        node(3, "Audio/Source", "mic", 1, True, **{"node.nick": "Built-in mic"}), node(4, "Stream/Output/Audio", "c", 0.5, **{"application.name": "Chrome", "media.name": "Lofi radio"}),
+        {"id": 5, "metadata": [{"key": "default.audio.sink", "value": {"name": "spk"}}, {"key": "default.audio.source", "value": {"name": "mic"}}]}]))
+    write("pw-dump", f'cat "{base / "pw.json"}"\n')
+    (home / ".local/bin/alarm").write_text(f'#!/bin/sh\n[ "$1" = ls ] && echo \'[{{"id": "a1", "kind": "timer", "at": {time.time() + 600}, "label": "Tea", "repeat": ""}}]\' || echo "BLOCKED alarm $*" >> "{log}"\n')
+    (home / ".local/bin/alarm").chmod(0o755)
+    (run / "myos-agents.json").write_text(json.dumps({"s1": {"agent": "codex", "proj": "api-server", "state": "working", "since": time.time() - 300},
+        "s2": {"agent": "claude", "proj": "webshop", "state": "needs", "since": time.time() - 60, "summary": "Run the tests?", "address": "0x1"}}))
+    for tool in ("profile", "agent-menu", "myos-hydration", "ai-chat", "ai-search", "ai-dictate", "ai-ocr"):
+        f = home / ".local/bin" / tool
+        if not f.exists(): f.write_text("#!/bin/sh\nexit 1\n"); f.chmod(0o755)
     write("hyprctl", f'''case " $* " in
   *" dispatch "*|*" keyword "*|*" reload "*|*" kill "*|*" output "*|*" setcursor "*|*" switchxkblayout "*|*" notify "*|*" plugin "*|*" setprop "*|*--batch*)
     echo "BLOCKED hyprctl $*" >> "{log}"; echo ok; exit 0;;
@@ -255,7 +298,8 @@ esac
             "summary": "main · 3 changed · ↑2 to push · 2 h ago"},
            {"name": "api-server", "path": "/tmp/api", "branch": "dev", "changed": 0, "ahead": 0, "behind": 0, "ci": "fail",
             "prs": [{"number": 4}], "summary": "dev · CI failing · 1 PR · 1 d ago"},
-           {"name": "notes", "path": "/tmp/notes", "branch": "main", "changed": 0, "summary": "main · 1 w ago"},
+           {"name": "notes", "path": "/tmp/notes", "branch": "main", "changed": 0, "url": "https://github.com/x/notes", "summary": "main · 1 w ago"},
+           {"name": "engine", "path": "/tmp/engine", "branch": "idea", "changed": 0, "local": 49, "summary": "idea · 49 commits only on this laptop · 20 h ago"},
            {"name": "dotfiles", "path": "/tmp/dot", "branch": "main", "changed": 0, "summary": "main · 1 mo ago"}]
     (base / "projects.json").write_text(json.dumps(prj))
     write("projects", f'cat "{base / "projects.json"}"\n')
@@ -304,12 +348,15 @@ J
   *) echo "BLOCKED disk $*" >> "{log}";;
 esac
 ''')
+    (home / ".local/bin/tidy").write_text(f'#!/bin/sh\n[ "$1" = --json ] && echo \'{{"files": 42, "summary": "30 → Documents, 12 → Images", "enabled": false, "undo": 3}}\' || echo "BLOCKED tidy $*" >> "{log}"\n')
+    (home / ".local/bin/tidy").chmod(0o755)
+    (home / ".local/share/myos").mkdir(parents=True, exist_ok=True); (home / ".local/share/myos/clipboard-pins.json").write_text('["Pinned address"]')
     # phone: canned status for the Phone panel (PHONE_FAKE = on | away | setup)
     write("phone", f'''case "$1 $2" in
   "status --json") case "$PHONE_FAKE" in
     setup) echo '{{"kdeconnect": true, "phone": null, "battery": null, "charging": null, "cable": null, "alerts": {{"topic": "", "rule": "away", "detail": "short", "queued": 0, "last": {{}}}}, "seen": null}}';;
-    away) echo '{{"kdeconnect": true, "phone": {{"name": "Pixel 8", "id": "x1", "paired": true, "reachable": false}}, "battery": null, "charging": null, "cable": null, "alerts": {{"topic": "your-secret-topic", "rule": "away", "detail": "short", "queued": 1, "last": {{}}}}, "seen": 1764150000, "laptop_ip": "192.168.1.20"}}';;
-    *) echo '{{"kdeconnect": true, "phone": {{"name": "Pixel 8", "id": "x1", "paired": true, "reachable": true}}, "battery": 64, "charging": true, "cable": {{"serial": "d7", "state": "device", "model": "2201117TG"}}, "alerts": {{"topic": "your-secret-topic", "rule": "away", "detail": "short", "queued": 0, "last": {{}}}}, "seen": 1764150000}}';;
+    away) echo '{{"kdeconnect": true, "waiting": ["report.pdf", "Buy milk"], "phone": {{"name": "Pixel 8", "id": "x1", "paired": true, "reachable": false}}, "battery": null, "charging": null, "cable": null, "alerts": {{"topic": "your-secret-topic", "rule": "away", "detail": "short", "queued": 1, "last": {{}}}}, "seen": 1764150000, "laptop_ip": "192.168.1.20"}}';;
+    *) echo '{{"kdeconnect": true, "phone": {{"name": "Pixel 8", "id": "x1", "paired": true, "reachable": true}}, "signal": "5G", "battery": 64, "charging": true, "cable": {{"serial": "d7", "state": "device", "model": "2201117TG"}}, "alerts": {{"topic": "your-secret-topic", "rule": "away", "detail": "short", "queued": 0, "last": {{}}}}, "seen": 1764150000}}';;
   esac;;
   *) echo "BLOCKED phone $*" >> "{log}";;
 esac
@@ -360,7 +407,9 @@ def driver():
             if broadway.poll() is None: break
             display = f":{40 + (int(display[1:]) - 40 + 7) % 40}"; env["BROADWAY_DISPLAY"] = display
         names = sys.argv[1:] or list(SCENARIOS)
+        agents = Path(env["XDG_RUNTIME_DIR"]) / "myos-agents.json"; fresh = agents.read_bytes()
         for name in names:
+            agents.write_bytes(fresh)             # an earlier scenario may have clicked its agent away
             print(f"\n{name}", flush=True)
             out = base / f"{name}.json"
             calls_before = log.read_text().splitlines() if log.exists() else []
@@ -371,22 +420,50 @@ def driver():
                 if out.exists(): break
             results = json.loads(out.read_text()) if out.exists() else [[f"{name}: app started and was audited", False,
                                                                         (p.stderr or p.stdout)[-600:]]]
-            blocked = [c for c in (log.read_text().splitlines() if log.exists() else [])[len(calls_before):]
+            if name.startswith("never-freezes"): blocked = []       # it clicks everything on purpose
+            else: blocked = [c for c in (log.read_text().splitlines() if log.exists() else [])[len(calls_before):]
                        if c.startswith("BLOCKED") and not re.search(r"hyprctl dispatch \S+ .*class:\^\(org\\\.myos\\\.", c)]
             # (an app placing its own window, e.g. the panel under the bar, is expected)
             results.append(["opening it changes nothing on the system", not blocked, blocked[:5]])
-            tb = [l for l in p.stderr.splitlines() if "Traceback" in l or "Error:" in l and "Gtk-" not in l]
+            tb = [l for l in p.stderr.splitlines() if "Traceback" in l or "Error:" in l and "Gtk-" not in l and "GDBus.Error" not in l]
             results.append(["no Python errors in the log", not tb, "\n".join(p.stderr.splitlines()[-12:]) if tb else ""])
             for check, ok, detail in results:
                 total += 1
                 failures += not ok
-                print(f"  {'PASS' if ok else 'FAIL'} {check}{'' if ok else '  -> ' + str(detail)[:600]}", flush=True)
+                print(f"  {'PASS' if ok else 'FAIL'} {check}{'' if ok else '  -> ' + str(detail)[:2500]}", flush=True)
     finally:
         if broadway:
             broadway.terminate()
         shutil.rmtree(base, ignore_errors=True)
     print(f"\nUI audit: {total - failures}/{total} passed. Screenshots: {shots}")
     return 1 if failures else 0
+
+
+def panel_pages():
+    import panel
+    return panel.PAGES
+
+
+def slow_tools():
+    """Every program takes SLOW seconds and none of them can do anything: PATH holds only fakes (no /usr/bin), and the setup's own
+    scripts, which are run by full path, are replaced too. Data comes from the same canned answers as the other scenarios."""
+    base, home = Path(os.environ["MYOS_UI_SANDBOX"]), Path.home()
+    assert str(home).startswith(str(base)), "sandbox only"
+    slow = base / "slow"; slow.mkdir(exist_ok=True)
+    keep = {"cat", "sh", "sleep"}
+    for t in keep:
+        if not (slow / t).exists(): (slow / t).symlink_to(f"/usr/bin/{t}")
+    names = {f.name for f in (base / "bin").iterdir()} | set("pkill kill systemd-inhibit systemd-run curl gdbus kdeconnect-cli journalctl nvidia-smi "
+             "wf-recorder wlsunset podman gsettings ssh sshfs python3 bash env nice ionice".split())
+    for n in names - keep:
+        canned = base / "bin" / n
+        reads = n in ("cliphist", "disk", "services", "tasks", "projects", "phone", "security-check", "battery-health", "pw-dump", "wpctl", "nmcli",
+                      "bluetoothctl", "powerprofilesctl", "brightnessctl", "playerctl", "swaync-client", "board")
+        (slow / n).write_text(f"#!/usr/bin/sh\nsleep {SLOW}\n" + (f'exec /usr/bin/sh "{canned}" "$@"\n' if reads and canned.exists() else "exit 0\n")); (slow / n).chmod(0o755)
+    for d in (home / ".config/hypr/scripts", home / ".local/bin"):
+        for f in d.iterdir():
+            if f.is_file() and f.name not in ("alarm", "tidy"): f.write_text(f"#!/usr/bin/sh\nsleep {SLOW}\n"); f.chmod(0o755)
+    os.environ["PATH"] = str(slow)
 
 
 # ───────────────────────────── in-process audit ─────────────────────────────
@@ -405,6 +482,7 @@ def app(name, out):
     if name.startswith("panel-remote-") and not name.endswith("-empty"):
         os.environ["MYOS_REMOTE_VIEW"] = name.rsplit("-", 1)[1]
         if name.endswith("-setup"): os.environ["BOARD_FAKE"] = "nokey"
+    if name.startswith("never-freezes"): slow_tools()
     sys.path[:0] = [str(DESKTOP), str(AI)]
     sys.argv = argv
     errors = []
@@ -553,13 +631,82 @@ def app(name, out):
                     return w
         return None
 
+    def never_freezes():
+        """Click every button on every page while each tool is slow; time how long the window stops answering."""
+        ctx, worst, clicks = GLib.MainContext.default(), {}, 0
+        win = Gtk.Window.list_toplevels()[0]
+        win = next(w for w in Gtk.Window.list_toplevels() if hasattr(w, "show_page"))
+        def timed(what, fn):
+            t = time.monotonic(); fn(); worst[what] = max(worst.get(what, 0), time.monotonic() - t)
+        def run(what, seconds):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                while ctx.pending(): timed(what, lambda: ctx.iteration(False))
+                time.sleep(0.01)
+        def label(b): return b.get_tooltip_text() or b.get_label() or next((c.get_text() for c in walk(b) if isinstance(c, Gtk.Label) and c.get_text()), "") or b.get_icon_name() or "?"
+        began, late, hidden, asked = time.monotonic(), False, [], 0
+        for page in [p for p in sys.modules["__main__"].panel_pages() if p not in NO_CLICK][name.endswith("b")::2]:
+            open_ = lambda: (win.hide_panel(), win.show_page(page))
+            timed(f"{page}: opening", open_); run(f"{page}: opening", SLOW * 2 + 0.6)
+            if page == "remote":                                      # Remove is a row on the device's own page, not a button
+                pg = win.pages[page]; pg.devs = {"pi5": {"host": "pi5.local", "user": "pi", "kind": "pi"}}
+                timed("remote: device page", lambda: pg.open_detail("pi5")); run("remote: device page", 0.3)
+                row = next(w for w in walk(win) if isinstance(w, Adw.ActionRow) and w.get_title() == "Remove")
+                timed("remote: Remove", lambda: row.emit("activated")); run("remote: Remove", 0.2); d = win.get_visible_dialog()
+                check("Remove device asks inside the panel", isinstance(d, Adw.AlertDialog) and len([w for w in Gtk.Window.list_toplevels() if w.get_visible()]) == 1)
+                if d: timed("remote: Remove → yes", lambda: d.emit("response", "ok")); d.force_close(); run("remote: Remove → yes", SLOW + 0.5)
+                open_(); run("remote: reopening", 0.3)
+            again = lambda b: (b.get_tooltip_text() or "") in ("Check again", "Refresh", "Reconnect")      # last: they grey out the rest
+            for b in sorted((w for w in walk(win) if isinstance(w, Gtk.Button) and w.get_mapped() and w.get_sensitive()), key=again):
+                late = time.monotonic() - began > 80
+                if late: break
+                if not win.get_visible() or win.page != page: open_(); run(f"{page}: reopening", 0.05)
+                if not (b.get_mapped() and b.get_sensitive()): continue
+                what = f"{page}: {label(b)}"; clicks += 1
+                timed(what, lambda: b.emit("clicked")); run(what, 0.12)
+                d = win.get_visible_dialog()
+                for w in Gtk.Window.list_toplevels():                   # a second window lands behind the pinned panel: looks frozen
+                    if w is not win and w.get_visible():
+                        if win.get_visible(): hidden.append(what)
+                        w.destroy()
+                asked += bool(d)
+                if isinstance(d, Adw.AlertDialog):                      # say yes: the work behind it must not freeze either
+                    yes = next((r for r in ("ok", "clear", "yes", "discard") if d.has_response(r)), "")
+                    timed(what + " → yes", lambda: d.emit("response", yes)); d.force_close(); run(what + " → yes", 0.2)
+                elif d: d.force_close()
+        slow = sorted(((round(s, 1), w) for w, s in worst.items() if s > STALL), reverse=True)
+        check(f"no button or page freezes the window for more than {STALL} s ({clicks} clicks, every tool {SLOW} s slow)", clicks > 25 and not slow, (clicks, slow[:40]))
+        check("clicked everything in time", not late)
+        check(f"every question opens inside the panel ({asked} asked)", asked and not hidden, (asked, hidden))
+        run("waiting", 6)
+        stuck = [n for n, p in win.pages.items() if getattr(p, "_busy", False) and n != win.page] + [n for n, p in win.pages.items() if n == "storage" and not p.free_btn.get_sensitive()]
+        check("no page stays stuck on 'busy' afterwards", not stuck, stuck)
+        check("no Python exceptions while clicking", not errors, errors[:4])
+
     def audit():
         try:
+            if name.startswith("never-freezes"):
+                never_freezes(); Path(out).write_text(json.dumps(results)); sys.stdout.flush(); os._exit(0)
             if name == "chat-sample-conversation":  # open the seeded chat: table, code block, link
                 from gi.repository import Gio
                 sample = Path.home() / ".local/share/local-ai/chats/sample.json"
                 Gio.Application.get_default().win.open_chat(json.loads(sample.read_text()))
                 pump(1.5)
+                adj = Gio.Application.get_default().win.scroller.get_vadjustment()
+                check("a chat opens at its newest message", adj.get_value() + adj.get_page_size() >= adj.get_upper() - 2, (adj.get_value(), adj.get_page_size(), adj.get_upper()))
+            if name.startswith("panel-control-"):
+                from gi.repository import Gio
+                win = Gio.Application.get_default().win
+                if name.endswith("-edit"):
+                    page = win.pages["control"]; page.edit.set_active(True)
+                    page._show("tiles", "tablet", False); page._move("shortcuts", "record"); pump(0.5)
+                    saved = json.loads((Path.home() / ".config/myos/control-center.json").read_text())
+                    check("hiding and moving items is saved", "tablet" not in saved["tiles"] and saved["shortcuts"][:2] == ["record", "screenshot"], saved)
+                    check("the page follows the saved layout", "tablet" not in page.tile and "wifi" in page.tile, list(page.tile))
+                else:
+                    win.show_page("storage", back="control"); pump(1.5)
+                    win.escape(); pump(0.3); check("Esc goes back to the control center", win.page == "control" and win.is_visible(), win.page)
+                    win.show_page("storage", back="control"); pump(1.5)
             wins = windows()
             check("opens a window", wins, [w.get_title() for w in Gtk.Window.list_toplevels()])
             for i, win in enumerate(wins):
@@ -603,6 +750,11 @@ def app(name, out):
                             seen.append(f)
                     check(f"{tag} Tab moves between controls (no keyboard trap)", not stuck and len(seen) > 1,
                           f"stuck on {type(last).__name__}" if stuck else f"{len(seen)} stops")
+            if name == "panel-control":                # this off-screen display is short, so check the height it gets on the laptop
+                page = wins[0].pages["control"]
+                body = page.stack.get_visible_child().get_child().get_child().measure(Gtk.Orientation.VERTICAL, 400)[1]
+                tall = body + page.get_first_child().measure(Gtk.Orientation.VERTICAL, 400)[1]
+                check("everything fits without scrolling, music included (816 px)", tall <= 816, tall)
             for s in MUST_SEE_ON_OPEN.get(name, []):
                 check(f"shows '{s}'", sees(s), texts()[:15])
             for typed, must, mustnt in steps:

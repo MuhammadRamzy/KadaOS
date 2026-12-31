@@ -55,6 +55,11 @@ TOOLS = [
      "description": "What the user is doing on this laptop right now: last-used window and title, workspace, the folders and "
                     "git status of shells in that terminal, other open windows, now playing. Read-only.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "laptop_check",
+     "description": "This laptop's own dashboards, read-only: projects (every git repo with uncommitted or unpushed work), ports (which program uses which port, "
+                    "Docker containers), agent_tasks (coding agents and their tasks), disk (what can be freed safely), security (checkup), updates (waiting system updates), battery_health, fans.",
+     "inputSchema": {"type": "object", "properties": {"what": {"type": "string", "enum": ["projects", "ports", "agent_tasks", "disk", "security", "updates", "battery_health", "fans"]}},
+                     "required": ["what"]}},
     {"name": "desktop_window",
      "description": "Arrange the user's Hyprland desktop: focus a window, move it to a workspace (silently), toggle fullscreen "
                     "or floating, or switch workspace. target = app class or title words (empty = last-used window). Cannot close windows.",
@@ -83,6 +88,9 @@ def call(name, a):
         return fai.run_readonly(a["command"])
     if name == "desktop_context":
         return chat().gather_context(False)
+    if name == "laptop_check":
+        if a["what"] == "needs_me": raise ValueError("the user's messages aren't shared with agents")
+        return chat().EVERYDAY.check(a["what"])
     if name == "desktop_window":
         if a.get("action") == "close": raise ValueError("closing windows is not allowed from agents")
         out = []

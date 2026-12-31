@@ -3,7 +3,9 @@
 set -euo pipefail
 workspace="$HOME/Workspaces/space_ros"
 mkdir -p "$workspace/src"
-docker run --rm -it \
+# You are kept out of the docker group on purpose (it equals root), so this asks for your password instead.
+docker=(docker); docker info >/dev/null 2>&1 || docker=(sudo docker)
+"${docker[@]}" run --rm -it \
   --network bridge \
   --security-opt no-new-privileges \
   --cap-drop ALL \

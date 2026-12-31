@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Phase 11: Google Antigravity (official apt repo) + the multi-agent workflow (user-level part).
-set -u
+set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 log "== phase11 agents start =="
@@ -14,5 +14,5 @@ if ! command -v antigravity >/dev/null; then
   log "other packages in the Antigravity repo: $(apt-cache search --names-only antigravity | cut -d' ' -f1 | tr '\n' ' ')"
 fi
 apt_try tmux
-bash "$root/scripts/install-agents.sh" | tee -a "$LOG"
+bash "$root/scripts/install-agents.sh" | tee -a "$LOG" || { log "install-agents FAILED"; exit 1; }
 log "== phase11 done =="

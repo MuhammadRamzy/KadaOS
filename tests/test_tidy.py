@@ -31,6 +31,13 @@ class Tidy(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.dl / "Images").iterdir()), ["a (2).png", "a.png"])
         self.assertEqual((self.dl / "Images/a.png").read_text(), "old", "never overwrites")
 
+    def test_undo_puts_the_batch_back_and_never_overwrites(self):
+        for n in ("a.pdf", "b.pdf", "c.pdf"): self.f(n)
+        td.CONF.write_text(json.dumps(self.c)); td.tidy_now(self.c); self.assertFalse((self.dl / "a.pdf").exists())
+        (self.dl / "b.pdf").write_text("newer"); (self.dl / "Documents/c.pdf").unlink()
+        self.assertEqual(td.undo(), (1, 2)); self.assertEqual((self.dl / "a.pdf").read_text(), "x"); self.assertEqual((self.dl / "b.pdf").read_text(), "newer")
+        self.assertEqual(td.undo(), (0, 0))
+
     def test_off_by_default_and_once_a_day(self):
         self.assertFalse(td.load()["enabled"]); self.assertTrue(td.CONF.exists(), "defaults written on first use")
         self.f("paper.pdf")

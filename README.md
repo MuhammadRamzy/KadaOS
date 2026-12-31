@@ -15,7 +15,7 @@ and one search box that reaches all of it. Installed with one command.
 [![Local AI](https://img.shields.io/badge/AI-on--device-2c2c31)](#pazhampori-the-local-ai-layer)
 [![Tests](https://img.shields.io/badge/checks-1100%2B-5b9cff)](docs/TESTING.md)
 
-[Install](#one-command-install) · [The menu](#whats-on-the-menu) · [Super + Space](#one-shortcut-super--space) · [Guides](docs/INDEX.md) · [Adapt it](docs/ADAPTING.md) · [FAQ](#faq)
+[Install](#one-command-install) · [The menu](#whats-on-the-menu) · [Super + Space](#one-shortcut-super--space) · [Guides](docs/INDEX.md) · [Adapt it](docs/ADAPTING.md) · [**Build your own with your agent**](docs/BUILD_WITH_YOUR_AGENT.md) · [FAQ](#faq)
 
 </div>
 
@@ -28,6 +28,17 @@ runs several AI agents at once) and grew into something anyone can install, take
 
 It's opinionated where it saves you time and switchable everywhere else: every feature has an off switch, every
 setting lives in a file you can edit, and nothing leaves your machine unless you send it.
+
+## Two ways to use it
+
+**Let your agent build yours.** You don't need to install anything of mine. Tell Claude Code, Codex, Cursor or any other agent:
+
+> Read https://github.com/MuhammadRamzy/KadaOS, starting with docs/BUILD_WITH_YOUR_AGENT.md. I don't want to install it. Look at my
+> machine, then build me my own version of **the search box and the safe disk cleaner**. Show me the plan first.
+
+[The catalogue](docs/BUILD_WITH_YOUR_AGENT.md#the-catalogue) lists every idea with its code, what it depends on, and what must stay for it to be safe.
+
+**Or install mine**, all of it or a few dishes:
 
 ## One command install
 

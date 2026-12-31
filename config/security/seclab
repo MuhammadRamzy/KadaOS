@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Security workbench. Menu tools show help; explicit CLI arguments pass through.
+"""Security workbench for engagement evidence, diagnostics, and scoped checks.
 
 Engagements keep authorized work in one place: ~/Engagements/NAME/{scope.txt, notes.md, log.md, scans/, loot/}.
 `seclab run RECIPE TARGET` only runs against targets listed in the active engagement's scope, saves the
@@ -9,15 +9,18 @@ report.md, report.html and report.pdf: summary by severity, scope, findings wors
 `seclab wifi` tells a USB monitor-mode adapter from the built-in card (`seclab wifi layout` opens the wireless layout);
 `seclab ctf NAME` makes ~/CTF/NAME and opens a CTF workspace; `seclab lab up|down|remove` an isolated VM network."""
 import datetime
+import fcntl
 import ipaddress
 import json
 import os
 import re
 import urllib.parse
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 TOOLS = json.loads((Path(__file__).resolve().parent / 'tools.json').read_text())
 BY_NAME = {t['name']: t for t in TOOLS}
@@ -27,7 +30,7 @@ def check(category=None):
     for tool in TOOLS:
         if category and tool['category'] != category:
             continue
-        path = shutil.which(tool['name'])
+        path = tool_which(tool['name'])
         print(f"{'PASS' if path else 'FAIL'} {tool['name']}: {path or 'not on PATH'}")
         missing += not bool(path)
     print(f'{missing} missing commands (presence check; not a functional test).')
@@ -49,98 +52,294 @@ CATEGORY_META = [
 ENG_ROOT = Path(os.environ.get('SECLAB_ROOT', Path.home() / 'Engagements'))
 ACTIVE = Path(os.environ.get('SECLAB_STATE', Path.home() / '.local/state/seclab')) / 'active'
 WORDLIST = '/usr/share/dirb/wordlists/common.txt'
-# argv templates (never a shell). {t} = target host/IP/CIDR, {u} = URL, {o} = output path without extension.
+# Each active recipe uses one address, apart from the existing bounded LAN discovery.
+# Historical recipes that cannot guarantee this are still listed for saved-result review.
+CURL = ['curl', '-q', '--silent', '--show-error', '--noproxy', '*', '--proto', '=http,https',
+        '--connect-timeout', '3', '--max-time', '8', '--globoff', '--path-as-is', '{pin}']
+DNS = ['dig', '-r', '@{resolver}', '+nosearch', '+norecurse', '+nocookie', '+time=2', '+tries=1',
+       '-q', '{domain}', '-t']
 RECIPES = {
-    'lan-discover':  ('Find live devices (ping sweep)',      ['nmap', '-sn', '{t}', '-oA', '{o}']),
-    'nmap-quick':    ('Quick port scan (top 100)',          ['nmap', '-T4', '-F', '{t}', '-oA', '{o}']),
-    'nmap-services': ('Service + default scripts',          ['nmap', '-sV', '-sC', '-T4', '{t}', '-oA', '{o}']),
-    'nmap-full':     ('All 65535 TCP ports',                ['nmap', '-p-', '-T4', '{t}', '-oA', '{o}']),
-    'nmap-vuln':     ('Known-vulnerability scripts',        ['nmap', '-sV', '--script', 'vuln', '-T4', '{t}', '-oA', '{o}']),
-    'web-fingerprint': ('Identify web stack',               ['whatweb', '-a', '3', '{u}']),
-    'web-dirs':      ('Directory brute force (dirb common)', ['gobuster', 'dir', '-u', '{u}', '-w', WORDLIST, '-q']),
-    'web-nikto':     ('Web server misconfig scan',          ['nikto', '-h', '{u}']),
-    'smb-shares':    ('List SMB shares (anonymous)',        ['smbclient', '-L', '//{t}', '-N']),
+    'lan-discover': ('Find devices on a network (up to /24)', ['nmap', '-n', '-sn', '{target}', '-oA', '{o}']),
+    'nmap-quick': ('Quick port scan (top 100)', ['nmap', '-n', '-sT', '-F', '{address}', '-oA', '{o}']),
+    'nmap-services': ('Services and versions on common ports', ['nmap', '-n', '-sT', '-sV', '--version-light', '-F', '{address}', '-oA', '{o}']),
+    'nmap-full': ('Scan all TCP ports', ['nmap', '-n', '-sT', '-p-', '{address}', '-oA', '{o}']),
+    'nmap-vuln': ('Known-vulnerability scripts',        ['nmap', '-sV', '--script', 'vuln', '-T4', '{address}', '-oA', '{o}']),
+    'web-fingerprint': ('Identify web stack',               ['whatweb', '-a', '3', '{url}']),
+    'web-dirs': ('Directory brute force (dirb common)', ['gobuster', 'dir', '-u', '{url}', '-w', WORDLIST, '-q']),
+    'web-nikto': ('Web server misconfig scan',          ['nikto', '-h', '{url}']),
+    'smb-shares': ('List anonymous SMB shares on TCP 445', ['smbclient', '-s', '/dev/null', '--use-kerberos=off',
+                                                         '--option=client min protocol=SMB2',
+                                                         '-I', '{address}', '-p', '445', '-t', '5', '-L', '{address}', '-N', '-U', '%']),
+    'dns-a': ('Read an A record from the scoped lab resolver', DNS + ['A']),
+    'dns-mx': ('Read MX records from the scoped lab resolver', DNS + ['MX']),
+    'dns-txt': ('Read TXT records from the scoped lab resolver', DNS + ['TXT']),
+    'web-headers': ('Read response headers from one HTTP(S) URL', CURL + ['--head', '--url', '{url}']),
+    'web-known-route': ('Record the status of one known HTTP(S) route', CURL + ['--max-filesize', '1048576',
+                        '--output', '/dev/null', '--write-out', '%{{http_code}}\n', '--url', '{url}']),
+    'wp-readme-header': ('Check headers for readme.html at one WordPress base URL', CURL + ['--head', '--url', '{wp_url}']),
+    'smb-protocols': ('List SMB dialects on TCP 445', ['nmap', '-sT', '-n', '-Pn', '-p', '445', '--script', 'smb-protocols',
+                                                      '-oA', '{o}', '{address}']),
+    'ldap-rootdse': ('Read anonymous LDAP Root DSE metadata', ['ldapsearch', '-LLL', '-x', '-H', '{ldap}',
+                        '-o', 'nettimeout=5', '-l', '5', '-s', 'base', '-b', '', '(objectClass=*)',
+                        'namingContexts', 'supportedLDAPVersion']),
+    'masscan-preview': ('Print a config for one IPv4 address on port 443', ['masscan', '-p443', '{address}', '--echo']),
+    'netbios-name': ('Read NetBIOS names from one IPv4 address', ['nbtscan', '-t', '1500', '{address}']),
+    'tcp-443': ('Check TCP port 443 with a three-second timeout', ['nc', '-n', '-v', '-z', '-w', '3', '{address}', '443']),
+    'iperf-client': ('Measure a cooperating server on TCP 5201 for five seconds at 10 Mbit/s',
+                     ['iperf3', '-c', '{address}', '-p', '5201', '-t', '5', '-b', '10M', '-J']),
+}
+RECIPE_TYPES = {
+    'lan-discover': 'network',
+    'dns-a': 'dns', 'dns-mx': 'dns', 'dns-txt': 'dns',
+    'web-fingerprint': 'url', 'web-dirs': 'url', 'web-nikto': 'url',
+    'web-headers': 'url', 'web-known-route': 'url', 'wp-readme-header': 'url',
+    'ldap-rootdse': 'ldap', 'masscan-preview': 'ipv4', 'netbios-name': 'ipv4',
 }
 
 def _slug(text):
-    return re.sub(r'[^A-Za-z0-9._-]+', '-', text).strip('-')[:60] or 'x'
+    return re.sub(r'[^A-Za-z0-9._-]+', '-', text).strip('-.')[:60] or 'x'
+
+def engagement_named(name):
+    if not name or Path(name).name != name or name in ('.', '..'):
+        return None
+    eng = ENG_ROOT / name
+    scope_file = eng / 'scope.txt'
+    return eng.resolve() if not eng.is_symlink() and not scope_file.is_symlink() and scope_file.is_file() else None
 
 def active():
     try:
-        name = ACTIVE.read_text().strip()
+        return engagement_named(ACTIVE.read_text().strip())
     except OSError:
         return None
-    return ENG_ROOT / name if name and (ENG_ROOT / name / 'scope.txt').exists() else None
+
+def activate(eng):
+    ACTIVE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', dir=ACTIVE.parent, delete=False) as f:
+        f.write(eng.name + '\n')
+    os.replace(f.name, ACTIVE)
 
 def new_engagement(name):
-    eng = ENG_ROOT / _slug(name)
+    eng = (ENG_ROOT / _slug(name)).absolute()
+    if eng.is_symlink():
+        raise ValueError('Choose a different engagement name.')
+    eng.mkdir(parents=True, exist_ok=True, mode=0o700)
     for d in ('scans', 'loot', 'screenshots'):
-        (eng / d).mkdir(parents=True, exist_ok=True)
+        (eng / d).mkdir(parents=True, exist_ok=True, mode=0o700)
+    if (eng / 'scope.txt').is_symlink():
+        raise ValueError('scope.txt must be a file inside the engagement.')
     if not (eng / 'scope.txt').exists():
-        (eng / 'scope.txt').write_text('# In-scope targets, one per line: IP, CIDR (10.0.0.0/24), host or domain\n'
-                                       '# (a domain also covers its subdomains). Only list what you are authorized to test.\n')
+        (eng / 'scope.txt').write_text('# Authorized targets, one per line: IP, CIDR, DNS name, HTTP(S) URL, or LDAP(S) endpoint.\n'
+                                       '# Use NAME=IP to pin a scoped name and resolver=IP to specify the scoped lab DNS server.\n')
     if not (eng / 'notes.md').exists():
         (eng / 'notes.md').write_text(f'# {name}\n\n- Authorization / contact:\n- Window:\n- Rules of engagement:\n\n## Findings\n')
-    ACTIVE.parent.mkdir(parents=True, exist_ok=True); ACTIVE.write_text(eng.name)
-    return eng
+    activate(eng)
+    return eng.resolve()
 
 def scope(eng):
     return [l.strip() for l in (eng / 'scope.txt').read_text().splitlines() if l.strip() and not l.lstrip().startswith('#')]
 
+def ip(value):
+    if '%' in value:
+        raise ValueError('Use an unzoned IP address.')
+    address = ipaddress.ip_address(value)
+    if address.is_multicast or address.is_unspecified or address.is_link_local or (
+            address.version == 4 and int(address) == 0xffffffff) or getattr(address, 'ipv4_mapped', None):
+        raise ValueError('Use an individual unicast address.')
+    return address
+
+def dns_name(value):
+    name = value.lower().removesuffix('.')
+    if len(name) > 253 or not all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label)
+                                 for label in name.split('.')) or not re.search('[a-z]', name.split('.')[-1]):
+        raise ValueError('Use one DNS name.')
+    return name
+
+def host_name(value):
+    try:
+        return str(ip(value))
+    except ValueError:
+        return dns_name(value)
+
+def endpoint(value, schemes):
+    if not value or any(ord(c) <= 32 or ord(c) >= 127 or c == '\\' for c in value):
+        raise ValueError('Use a URL without whitespace or backslashes.')
+    parts = urllib.parse.urlsplit(value)
+    if (parts.scheme not in schemes or not parts.hostname or parts.username is not None or
+            '#' in value or parts.netloc.endswith(':') or parts.port == 0):
+        raise ValueError('Use an absolute endpoint without credentials or a fragment, with a valid port.')
+    host = host_name(parts.hostname)
+    netloc = f'[{host}]' if ':' in host else host
+    if parts.port:
+        netloc += f':{parts.port}'
+    if parts.scheme in ('ldap', 'ldaps') and (parts.path not in ('', '/') or '?' in value):
+        raise ValueError('Use an LDAP(S) endpoint without a DN, attributes, or query.')
+    if parts.netloc.lower().rstrip('.') != netloc and not re.fullmatch(
+            r'(?:\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::[0-9]+)?', parts.netloc):
+        raise ValueError('Use a valid endpoint host and port.')
+    return parts._replace(netloc=netloc)
+
 def host_of(target):
     if '://' in target:
-        return urllib.parse.urlsplit(target).hostname or ''
-    return target.split('/')[0] if not re.match(r'^[\d.:a-fA-F]+/\d+$', target) else target
+        return endpoint(target, ('http', 'https', 'ldap', 'ldaps')).hostname
+    if '/' in target:
+        return str(ipaddress.ip_network(target, strict=True))
+    return host_name(target)
 
 def in_scope(target, entries):
-    """True only if the target (IP, CIDR, host or URL) lies entirely inside one scope entry."""
-    host = host_of(target).lower().rstrip('.')
-    if not host:
-        return False
+    """A named domain covers subdomains. Endpoint entries only cover that endpoint."""
     try:
-        net = ipaddress.ip_network(host, strict=False)
+        host = host_of(target)
     except ValueError:
-        net = None
-    for e in entries:
-        e = e.lower().rstrip('.')
+        return False
+    for entry in entries:
         try:
-            enet = ipaddress.ip_network(e, strict=False)
-        except ValueError:
-            enet = None
-        if net and enet:
-            if net.version == enet.version and net.subnet_of(enet):
+            if '://' in entry:
+                schemes = ('http', 'https', 'ldap', 'ldaps')
+                if '://' in target and endpoint(entry, schemes) == endpoint(target, schemes):
+                    return True
+                continue
+            match = host_of(entry)
+            if host == match:
                 return True
-        elif not net and not enet and (host == e or host.endswith('.' + e)):
-            return True
+            try:
+                network = ipaddress.ip_network(match)
+            except ValueError:
+                if host.endswith('.' + match):
+                    return True
+            else:
+                try:
+                    if ipaddress.ip_network(host).subnet_of(network):
+                        return True
+                except (ValueError, TypeError):
+                    pass
+        except ValueError:
+            continue
     return False
 
-def build(recipe, target, out):
-    host = host_of(target)
-    url = target if '://' in target else f'http://{host}'
-    return [a.format(t=host if '://' in target else target, u=url, o=out) for a in RECIPES[recipe][1]]
+def scope_entry(value):
+    if '=' in value and '://' not in value:
+        name, address = value.split('=', 1)
+        return f'{dns_name(name)}={ip(address)}'
+    if '://' in value:
+        return endpoint(value, ('http', 'https', 'ldap', 'ldaps')).geturl()
+    return host_of(value)
 
-def run_recipe(recipe, target):
+def add_scope(eng, targets):
+    valid = list(dict.fromkeys(scope_entry(value) for value in targets))
+    with (eng / 'scope.txt').open('a+') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        prior = f.read()
+        existing = {line.strip() for line in prior.splitlines()}
+        additions = [value for value in valid if value not in existing]
+        if additions:
+            f.write(('\n' if prior and not prior.endswith('\n') else '') +
+                    ''.join(value + '\n' for value in additions))
+
+def scoped_addresses(entries, name):
+    addresses = []
+    for value in entries:
+        key, sep, address = value.partition('=')
+        if sep and key.lower().rstrip('.') == name:
+            address = str(ip(address))
+            if not in_scope(address, entries):
+                raise ValueError(f'IP {address} for {name} also needs its own scope entry.')
+            addresses.append(address)
+    return list(dict.fromkeys(addresses))
+
+def recipe_values(recipe, target, entries):
+    kind = RECIPE_TYPES.get(recipe, 'host')
+    if kind == 'url' and '://' not in target:
+        if '/' in target:
+            raise ValueError('Choose one host, not a network, or give the full http(s) address.')
+        target = 'http://' + target          # a plain host or IP means its web page
+    if '://' in target and kind not in ('url', 'ldap'):
+        raise ValueError('Choose a scope entry of the requested type, without a URL scheme.')
+    host = host_of(target)
+    values = {'target': host, 'pin': []}
+
+    if kind == 'dns':
+        values['domain'] = dns_name(target) + '.'
+        candidates = scoped_addresses(entries, 'resolver')
+        if len(candidates) != 1:
+            raise ValueError('Add exactly one resolver=IP and authorize that IP in scope.')
+        values['resolver'] = candidates[0]
+        return values
+    if kind == 'network':
+        network = ipaddress.IPv4Network(host)
+        if network.prefixlen < 24 or any(not ip(str(a)) for a in (network.network_address, network.broadcast_address)):
+            raise ValueError('Choose one IPv4 address or a scoped IPv4 range of /24 or smaller.')
+        return values
+    if kind in ('url', 'ldap'):
+        parts = endpoint(target, ('http', 'https') if kind == 'url' else ('ldap', 'ldaps'))
+        host = parts.hostname
+        values['url'] = parts.geturl()
+        values['ldap'] = parts.geturl()
+        if recipe == 'wp-readme-header':
+            if parts.query or any(p in ('.', '..') for p in urllib.parse.unquote(parts.path).split('/')):
+                raise ValueError('Choose a WordPress base URL with no query or dot segments.')
+            values['wp_url'] = parts._replace(path=parts.path.rstrip('/') + '/readme.html').geturl()
+            if not in_scope(values['wp_url'], entries):
+                raise ValueError('Authorize the resulting readme.html URL or its host in scope.')
+    elif '/' in host:
+        raise ValueError('Choose one host, not a network.')
+    try:
+        numeric = ip(host)
+    except ValueError:
+        if kind == 'ldap':
+            raise ValueError('Use an explicit LDAP(S) endpoint with a scoped numeric IP.')
+        addresses = scoped_addresses(entries, host)
+        if len(addresses) != 1:
+            raise ValueError(f'Add exactly one {host}=IP and authorize that IP in scope.')
+        numeric = ip(addresses[0])
+        if kind == 'url':
+            if '.' not in host:
+                raise ValueError('Use an IP or a fully qualified DNS name for HTTP(S).')
+            address = f'[{numeric}]' if numeric.version == 6 else str(numeric)
+            port = parts.port or (443 if parts.scheme == 'https' else 80)
+            values['pin'] = ['--resolve', f'{host}:{port}:{address}']
+    if kind == 'ipv4' and numeric.version != 4:
+        raise ValueError('Choose one IPv4 host.')
+    values['address'] = str(numeric)
+    return values
+
+def build(recipe, target, out, entries=None):
+    if recipe not in RECIPES or not RECIPES[recipe][1]:
+        raise ValueError(f'{recipe}: no bounded command is available. Review saved results from the menu.')
+    # With no scope argument this is a pure preview of argv for an explicitly supplied numeric target.
+    values = recipe_values(recipe, target, [target] if entries is None else entries)
+    argv = []
+    for arg in RECIPES[recipe][1]:
+        if arg == '{pin}':
+            argv.extend(values['pin'])
+        else:
+            argv.append(arg.format(**values, o=out))
+    if argv[0] == 'nmap' and ':' in values.get('address', ''):
+        argv.insert(1, '-6')
+    return argv
+
+def require_engagement():
     eng = active()
     if not eng:
-        raise ValueError('No active engagement. Start one: seclab new NAME')
-    if recipe not in RECIPES:
-        raise ValueError(f'Unknown recipe. Choose: {", ".join(RECIPES)}')
-    if not in_scope(target, scope(eng)):
-        raise ValueError(f'{target} is not in the scope of "{eng.name}". Add it to {eng / "scope.txt"} only if authorized.')
-    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
-    out = eng / 'scans' / f'{stamp}-{recipe}-{_slug(host_of(target))}'
-    argv = build(recipe, target, str(out))
-    if not shutil.which(argv[0]):
-        raise ValueError(f'{argv[0]} is not installed')
-    print(f'\033[1m▶ {" ".join(argv)}\033[0m  (saving to {out}.txt)\n', flush=True)
-    with open(f'{out}.txt', 'w') as log:
-        with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1) as proc:
-            for line in proc.stdout:
-                sys.stdout.write(line); log.write(line)
-        code = proc.returncode
-    with open(eng / 'log.md', 'a') as tl:
-        tl.write(f'- {datetime.datetime.now():%Y-%m-%d %I:%M %p} · `{recipe}` on `{target}` → exit {code} · scans/{out.name}.txt\n')
-    return code
+        raise ValueError('No active engagement. Start one with seclab new NAME or from Super+H.')
+    reviewed = os.environ.get('SECLAB_REVIEW_ENGAGEMENT')
+    if reviewed and str(eng) != reviewed:
+        raise ValueError('The active engagement changed. Open a new preview.')
+    return eng
+
+def run_recipe(recipe, target, expected=None):
+    eng = require_engagement()
+    entries = scope(eng)
+    if not in_scope(target, entries):
+        raise ValueError(f'{target} is outside the scope of {eng.name}. Add it only if authorized.')
+    def render(out):
+        return build(recipe, target, out, entries)
+    if expected is not None and expected != render('<unique scans/ prefix>'):
+        raise ValueError('Scope changed while the command was under review. Open a new preview.')
+    structured = {'ldap-rootdse': 'ldif', 'iperf-client': 'json'}.get(recipe)
+    env = {'LDAPNOINIT': '1'} if recipe == 'ldap-rootdse' else None
+    return record(eng, recipe, render, subject=target, stdout_ext=structured, env=env)
+
 
 # ── findings + report ──
 SEVERITIES = ('critical', 'high', 'medium', 'low', 'info')
@@ -219,8 +418,11 @@ def report_md(eng, today=None):
         L += [re.sub(r'^## ', '#### ', body, flags=re.M), '']
     log = (eng / 'log.md').read_text().strip() if (eng / 'log.md').exists() else ''
     L += ['## Timeline', '', log or 'No scans were run through seclab.', '']
-    scans = sorted(p.name for p in (eng / 'scans').glob('*.txt')) if (eng / 'scans').exists() else []
-    if scans: L += ['## Appendix: scan output files', ''] + [f'- scans/{n}' for n in scans] + ['']
+    scans = sorted(p for p in (eng / 'scans').iterdir() if not p.is_symlink()) if (eng / 'scans').is_dir() else []
+    if scans:
+        L += ['## Appendix: scan output files', ''] + [
+            f'- [scans/{p.name}](scans/{urllib.parse.quote(p.name)})' for p in scans
+        ] + ['']
     return '\n'.join(L)
 
 REPORT_CSS = """body{font:11pt/1.5 'Adwaita Sans','Ubuntu Sans',sans-serif;color:#1d1f23;max-width:46em;margin:2em auto;padding:0 1em}
@@ -350,143 +552,585 @@ def lab(action):
     return 0
 
 BACK = '__back__'
+SECLAB = str(Path(__file__).resolve())
+CATALOGUE = json.loads(Path(SECLAB).with_name('actions.json').read_text())
+ACTIONS = {row['id']: row for row in CATALOGUE['actions']}
+FILE_TYPES = {
+    'capture': ('.pcap', '.pcapng', '.cap'),
+    'json': ('.json', '.jsonl', '.ndjson', '.sarif'),
+    'text': ('.txt', '.md', '.log', '.json', '.jsonl', '.xml', '.html', '.ldif', '.csv', '.yaml', '.yml',
+             '.conf', '.nmap', '.gnmap', '.sarif', '.ini', '.out', '.tsv', ''),
+    'apk': ('.apk', '.dex'),
+    'image': ('.png', '.jpg', '.jpeg', '.webp'),
+    'bitmap': ('.png', '.bmp'),
+    'carrier': ('.jpg', '.jpeg', '.bmp', '.wav', '.au'),
+    'yara': ('.yar', '.yara'),
+    'yaml': ('.yaml', '.yml'),
+    'conf': ('.conf',),
+    'pem': ('.pem', '.crt', '.cer'),
+    'zap': ('.session',),
+}
+FILE_LABELS = {
+    'capture': 'packet capture', 'file': 'artifact', 'text': 'text report', 'apk': 'APK or DEX',
+    'json': 'JSON or JSONL file', 'image': 'image', 'bitmap': 'PNG or BMP', 'carrier': 'carrier',
+    'directory': 'checkout folder', 'yara': 'YARA rules', 'yaml': 'YAML rules', 'conf': 'Scalpel configuration',
+    'pem': 'PEM certificate', 'zap': 'ZAP session copy',
+}
 
-def _pick(title, items, placeholder='', free=False, grid=False, back=False):
-    """Themed picker (myos-pick) with a rofi fallback. items: list of (label, icon, subtitle).
-    back=True (submenus): returns BACK when the user goes back (arrow or Backspace)."""
-    mp = Path.home() / '.local/bin/myos-pick'
-    if mp.exists():
-        cmd = [str(mp), '--title', title]
+def tool_path():
+    extra = [Path.home() / '.local/bin', Path.home() / '.cargo/bin', Path('/snap/bin'),
+             Path('/usr/local/sbin'), Path('/usr/local/bin'), Path('/usr/sbin'), Path('/usr/bin')]
+    return os.pathsep.join(dict.fromkeys([p for p in os.get_exec_path() if os.path.isabs(p)] + list(map(str, extra))))
+
+def tool_which(name):
+    return shutil.which(name, path=tool_path())
+
+def launch_env(extra=None):
+    return {**os.environ, 'PATH': tool_path(), **(extra or {})}
+
+def local_interfaces(wireless=False):
+    if wireless:
+        net = Path('/sys/class/net')
+        return sorted(p.name for p in net.glob('*') if (p / 'phy80211').exists())
+    return sorted(p.name for p in Path('/sys/class/net').glob('*'))
+
+def area_path(eng, area):
+    path = eng / area
+    if path.is_symlink():
+        raise ValueError(f'{area}/ must be a directory inside the engagement.')
+    return path
+
+def matches_input(eng, kind, value):
+    if kind == 'interface':
+        if value not in local_interfaces(wireless=True):
+            raise ValueError('Select a currently attached wireless interface.')
+        return value
+    typ, area = kind.split(':')
+    base = area_path(eng, area)
+    path = Path(value).absolute()
+    resolved = path.resolve()
+    if (not path.is_relative_to(base) or not resolved.is_relative_to(base) or
+            resolved == base or not (resolved.is_dir() if typ == 'directory' else resolved.is_file()) or
+            (typ in FILE_TYPES and resolved.suffix.lower() not in FILE_TYPES[typ])):
+        raise ValueError(f'Choose a readable {FILE_LABELS[typ]} from {area}/.')
+    if not os.access(resolved, os.R_OK) or not resolved.as_posix().isprintable():
+        raise ValueError(f'Choose a readable {FILE_LABELS[typ]} with a printable filename.')
+    return str(resolved)
+
+def files_for(eng, kind):
+    typ, area = kind.split(':')
+    base = area_path(eng, area)
+    for folder, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
+        names = dirs[:] if typ == 'directory' else sorted(files)
+        if typ == 'directory':
+            # Checkouts are kept under loot/. Stop at a checkout instead of traversing its sources.
+            dirs[:] = [d for d in dirs if not (Path(folder) / d / '.git').exists()]
+        for name in names:
+            p = Path(folder) / name
+            if not p.is_symlink() and p.relative_to(base).as_posix().isprintable():
+                try:
+                    yield p.relative_to(base).as_posix(), matches_input(eng, kind, str(p))
+                except ValueError:
+                    continue
+
+def pick_input(eng, kind, back=False):
+    if kind == 'interface':
+        choices = {name: name for name in local_interfaces(wireless=True)}
+        title = 'Local wireless interface'
+    else:
+        typ, area = kind.split(':')
+        choices = dict(files_for(eng, kind))
+        title = f'{FILE_LABELS[typ].capitalize()} · {area}/'
+    if not choices:
+        message(f'No matching {title.lower()}', 'Connect a local Wi-Fi adapter and retry.' if kind == 'interface'
+                else 'Place evidence in the engagement folder and try again.')
+        return ''
+    chosen = _pick(title, [(label, 'document-open-symbolic', '') for label in choices], back=back)
+    return BACK if chosen == BACK else choices.get(chosen, '')
+
+def ready_state(action):
+    kind = action.get('ready')
+    if kind == 'wordlist':
+        return f'Legacy wordlist {WORDLIST}: ' + ('readable' if os.access(WORDLIST, os.R_OK) else 'missing')
+    if kind == 'wireless':
+        has_usb = any((p / 'device/subsystem').resolve().name == 'usb' for p in SYS_NET.glob('phy*'))
+        return 'USB radio detected; check monitor support' if has_usb else 'No USB Wi-Fi radio detected'
+    if kind == 'symbols':
+        return 'Needs matching cached symbols; choose the captured OS'
+    if kind == 'fuse':
+        return 'FUSE device present' if os.access('/dev/fuse', os.R_OK | os.W_OK) else 'FUSE readiness unavailable'
+    if kind in ('trivy', 'grype'):
+        cache = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache'))
+        if kind == 'trivy':
+            root = Path(os.environ.get('TRIVY_CACHE_DIR', cache / 'trivy'))
+            metadata = root / 'db/metadata.json'
+        else:
+            root = Path(os.environ.get('GRYPE_DB_CACHE_DIR', cache / 'grype/db'))
+            metadata = next(iter(sorted(root.glob('*/import.json'), reverse=True)), root / 'import.json')
+            if not metadata.is_file():
+                metadata = next(iter(sorted(root.glob('*/metadata.json'), reverse=True)), metadata)
+        try:
+            data = json.loads(metadata.read_text())
+            when = data.get('UpdatedAt') or data.get('built') or data.get('buildTimestamp') or data.get('from')
+            return f'Cached DB metadata: {str(when)[:25]}' if when else 'Cached DB found; date unavailable'
+        except (OSError, ValueError, AttributeError):
+            return 'Cached DB missing or unreadable'
+    return action.get('notice', '')
+
+def compatible_targets(recipe, entries):
+    matches = {}
+    for value in entries:
+        if '=' in value and '://' not in value:
+            continue
+        try:
+            matches[value] = (build(recipe, value, '<result>', entries), '')
+        except ValueError as error:
+            matches[value] = (None, str(error))
+    return matches
+
+NO_ENGAGEMENT = 'Choose or create an engagement'
+
+def action_status(key, eng, paths, entries):
+    if key in RECIPES:
+        template = RECIPES[key][1]
+        if not template:
+            return 'Saved evidence only'
+        needs = [template[0], 'bash', 'kitty']
+        action = {}
+    else:
+        action = ACTIONS[key]
+        needs = [p for p in [action['argv'][0], *action.get('requires', []), 'kitty'] if p != '@seclab']
+        if action.get('review'):
+            needs.append('bash')
+    missing = [p for p in needs if not paths.get(p)]
+    if missing:
+        return 'Missing ' + ', '.join(missing)
+    if not eng:
+        return NO_ENGAGEMENT
+    if key in RECIPES:
+        if not entries:
+            return 'Add an authorized target'
+        if not any(argv for argv, _ in compatible_targets(key, entries).values()):
+            return 'Add a compatible authorized target or address pin'
+        return 'Scoped command preview'
+    state = ready_state(action)
+    inputs = action.get('inputs', [])
+    if inputs:
+        hint = ', '.join('local interface' if kind == 'interface' else
+                         f'{FILE_LABELS[kind.split(":")[0]]} in {kind.split(":")[1]}/' for kind in inputs)
+        return ' · '.join(x for x in (state, f'Pick {hint}') if x)
+    return state
+
+def label_text(s):
+    return ''.join(c if c.isprintable() else ' ' for c in str(s))
+
+def _pick(title, items, placeholder='', free=False, back=False):
+    """KadaOS picker with the legacy rofi fallback."""
+    items = [(label_text(label), icon, label_text(desc)) for label, icon, desc in items]
+    mp = tool_which('myos-pick')
+    if mp:
+        cmd = [mp, '--title', label_text(title)]
         if placeholder:
             cmd += ['--placeholder', placeholder]
         if free:
             cmd += ['--input']
-        if grid:
-            cmd += ['--grid']
         if back:
             cmd += ['--back']
-        inp = '' if free else '\n'.join('\t'.join(c for c in it) for it in items)
-        r = subprocess.run(cmd, input=inp, text=True, capture_output=True)
-        return BACK if r.returncode == 2 else r.stdout.strip() if r.returncode == 0 else ''
-    r = subprocess.run(['rofi', '-dmenu', '-i', '-p', title] + ([] if free else ['-no-custom']),
-                       input='' if free else '\n'.join(it[0] for it in items), text=True, capture_output=True)
-    return r.stdout.strip() if r.returncode == 0 else ''
+        inp = '' if free else '\n'.join('\t'.join(it) for it in items)
+        r = subprocess.run(cmd, input=inp, text=True, capture_output=True, env=launch_env())
+        return BACK if r.returncode == 2 else r.stdout.rstrip('\n') if r.returncode == 0 else ''
+    rofi = tool_which('rofi')
+    if not rofi:
+        raise ValueError('The security menu needs myos-pick.')
+    labels = {f'{label} · {desc}' if desc else label: label for label, _, desc in items}
+    if back and not free:
+        labels['‹ Back'] = BACK
+    cmd = [rofi, '-dmenu', '-i', '-p', label_text(title)] + ([] if free else ['-no-custom'])
+    r = subprocess.run(cmd, input='' if free else '\n'.join(labels), text=True, capture_output=True, env=launch_env())
+    result = r.stdout.rstrip('\n')
+    return (result if free else labels.get(result, '')) if r.returncode == 0 else ''
 
-def run_tool(name):
-    if not shutil.which(name):
-        subprocess.run(['notify-send', 'Security lab', f'{name} is missing. See docs/SECURITY_LAB.md.'])
-        return 1
-    if BY_NAME[name]['gui']:
-        subprocess.Popen([name], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return 0
-    # CLI tools open in a terminal showing their help (authorized-use; the user drives the actual run)
-    subprocess.Popen(['kitty', '--hold', '-e', str(Path(__file__).resolve()), name, '--help'], start_new_session=True)
+def message(title, detail):
+    _pick(title, [('OK', 'dialog-information-symbolic', detail)], back=True)
+
+def terminal(eng, args, preview=None, note=''):
+    env = launch_env({'SECLAB_REVIEW_ENGAGEMENT': str(eng)} if eng else None)
+    command = [sys.executable, SECLAB, *args]
+    if preview is not None:
+        env.pop('BASH_ENV', None)
+        # Readline provides editing. Python parses the accepted line back into argv without shell evaluation.
+        line = shlex.join(['seclab', *args])
+        command = ['bash', '--noprofile', '--norc', '-c',
+                   'printf "%s\\n\\n" "$1"; IFS= read -e -r -i "$2" -p "> " line && exec "$3" "$4" _approved "$line" "$5"',
+                   'seclab-review', label_text(note) + '\n' + shlex.join(preview), line, sys.executable, SECLAB, json.dumps(preview)]
+    subprocess.Popen(['kitty', '--hold', '--session', 'none', '--directory', str(eng), *command],
+                     cwd=eng, env=env, start_new_session=True)
     return 0
 
-def category_menu(cat, label):
-    tools = [t for t in TOOLS if t['category'] == cat]
-    items = [(t['name'], 'application-x-executable-symbolic' if t['gui'] else 'utilities-terminal-symbolic',
-              ('app' if t['gui'] else 'command') + ('' if shutil.which(t['name']) else ' · missing')) for t in tools]
-    sel = _pick(label, items, back=True)
-    if sel == BACK:
-        return menu()
-    if not sel:
-        return 0
-    if sel in BY_NAME:
-        return run_tool(sel)
-    return 1
+def terminal_text(data):
+    return ''.join(c if c in '\n\t' or c.isprintable() else ' ' for c in data)
 
-def _term(*args):
-    subprocess.Popen(['kitty', '--hold', '-e', str(Path(__file__).resolve()), *args], start_new_session=True)
+def record(eng, key, render, *, subject='', stdout_ext=None, output=None, env=None, stdin=None, interactive=False, prepare_directory=False):
+    program = render('<output>')[0]
+    if not tool_which(program):
+        raise ValueError(f'Missing command: {program}')
+    timeline = eng / 'log.md'
+    if timeline.is_symlink():
+        raise ValueError('log.md must be a file inside the engagement.')
+    scans = area_path(eng, 'scans')
+    scans.mkdir(exist_ok=True, mode=0o700)
+    out_dir = scans
+    basename = ''
+    if output:
+        area, basename = output.split('/')
+        out_dir = area_path(eng, area)
+        out_dir.mkdir(exist_ok=True, mode=0o700)
+    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    fd, filename = tempfile.mkstemp(prefix=f'{stamp}-{key}-', suffix='.txt', dir=scans)
+    log = Path(filename)
+    prefix = log.with_suffix('')
+    files = [log]
+    out = out_dir / (f'{prefix.name}-{basename}' if basename and basename != 'directory' else prefix.name)
+    argv = []
+    structured = prefix.with_suffix(f'.{stdout_ext}') if stdout_ext else None
+    code = 1
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            argv = render(str(out))
+            command = terminal_text(shlex.join(argv))
+            print(command, flush=True)
+            print(f'Log: {log}', flush=True)
+            if prepare_directory:
+                out.mkdir(mode=0o700)
+            if interactive:
+                f.write(f'Command: {command}\n')
+                code = subprocess.call(argv, cwd=eng, env=launch_env(env), umask=0o077)
+            else:
+                if stdin == 'decline':
+                    # A finite, seekable input gives steghide only the answer to its info prompt.
+                    with tempfile.TemporaryFile(mode='w+') as answer:
+                        answer.write('n\n')
+                        answer.seek(0)
+                        code = capture(argv, eng, f, structured, env, answer)
+                elif stdin:
+                    with Path(stdin).open('rb') as source:
+                        code = capture(argv, eng, f, structured, env, source)
+                else:
+                    code = capture(argv, eng, f, structured, env, subprocess.DEVNULL)
+    except KeyboardInterrupt:
+        code = 130
+    finally:
+        if structured:
+            print(terminal_text(log.read_text(errors='replace')), end='')
+        files += sorted(p for p in scans.glob(prefix.name + '.*') if p not in files)
+        if output and out.exists():
+            files.append(out)
+            if out.is_dir():
+                files.extend(p for p in sorted(out.rglob('*')) if p.is_file() and not p.is_symlink()
+                             and p.name.lower() in ('audit.txt', 'report.json'))
+        links = []
+        for path in files:
+            print(f'Saved: {path}', flush=True)
+            rel = path.relative_to(eng).as_posix()
+            links.append(f'[{rel}]({urllib.parse.quote(rel)})')
+        target = f' on `{label_text(subject)}`' if subject else ''
+        # For hostname pins and resolver-based checks, retain the destination used by the child.
+        destinations = argv[argv.index('--resolve') + 1:argv.index('--resolve') + 2] if '--resolve' in argv else []
+        destinations.extend(arg for arg in argv[1:] if arg.startswith('@') and key.startswith('dns-'))
+        if key in RECIPES and not destinations:
+            for arg in argv[1:]:
+                try:
+                    destinations.append(str(ip(arg)))
+                except ValueError:
+                    pass
+        via = f' · {", ".join(dict.fromkeys(destinations))}' if destinations else ''
+        with timeline.open('a') as tl:
+            tl.write(f'- {datetime.datetime.now():%Y-%m-%d %H:%M:%S} · `{key}`{target} → exit {code}{via} · {", ".join(links)}\n')
+    return code
+
+def capture(argv, eng, log, structured, env, stdin):
+    with subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE,
+                          stderr=log if structured else subprocess.STDOUT,
+                          text=True, errors='replace', cwd=eng, env=launch_env(env), umask=0o077) as proc:
+        if structured:
+            fd = os.open(structured, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as data:
+                shutil.copyfileobj(proc.stdout, data)
+            if structured.suffix == '.ldif':
+                print(terminal_text(structured.read_text(errors='replace')), end='')
+        else:
+            for line in proc.stdout:
+                log.write(line)
+                print(terminal_text(line), end='', flush=True)
+    return proc.returncode
+
+def local_argv(action, eng, values, output='<unique output path>'):
+    kinds = action.get('inputs', [])
+    if len(values) != len(kinds):
+        raise ValueError('Select all required inputs.')
+    files = [matches_input(eng, kind, value) for kind, value in zip(kinds, values)]
+    fields = dict(zip(('file', 'second'), files))
+    fields['output'] = output
+    argv = [arg.format(**fields) for arg in action['argv']]
+    if argv[0] == '@seclab':
+        argv[:1] = [sys.executable, SECLAB]
+    return argv
+
+def run_local(key, values):
+    eng = require_engagement()
+    action = ACTIONS.get(key)
+    if not action:
+        raise ValueError('This action is unavailable.')
+    for program in action.get('requires', []):
+        if not tool_which(program):
+            raise ValueError(f'Missing command: {program}')
+    stdin = action.get('stdin')
+    if stdin == 'file':
+        stdin = matches_input(eng, action['inputs'][0], values[0])
+    env = action.get('env', {})
+    if action.get('interactive'):
+        env = {**env, 'LESSSECURE': '1', 'LESSOPEN': '', 'LESSCLOSE': '', 'LESS': ''}
+    return record(eng, key, lambda out: local_argv(action, eng, values, out), subject=', '.join(values),
+                  stdout_ext=action.get('stdout'), output=action.get('output'), stdin=stdin, env=env,
+                  interactive=action.get('interactive', False), prepare_directory=action.get('prepare_directory', False))
+
+def add_target_menu(eng):
+    raw = _pick('Add to scope', [], placeholder='IP, CIDR, DNS name, URL, or NAME=IP', free=True, back=True)
+    if not raw or raw == BACK:
+        return
+    try:
+        item = scope_entry(raw.strip())
+    except ValueError as error:
+        message('Invalid scope entry', str(error))
+        return
+    selected = _pick(f'Authorize · {eng.name}', [
+        ('Cancel', 'process-stop-symbolic', 'Return without adding a target'),
+        ('I confirm this is authorized', 'emblem-ok-symbolic', item),
+    ], back=True)
+    if selected == 'I confirm this is authorized':
+        add_scope(eng, [item])
 
 def engagement_menu():
-    names = sorted(p.name for p in ENG_ROOT.glob('*/scope.txt') for p in [p.parent]) if ENG_ROOT.exists() else []
+    names = sorted({p.parent.name for p in ENG_ROOT.glob('*/scope.txt') if engagement_named(p.parent.name)})
     cur = active()
-    rows = [('New engagement…', 'list-add-symbolic', 'creates scope, notes, scans/ and loot/')]
+    rows = [('New engagement…', 'list-add-symbolic', 'Create scope, notes, scans/ and loot/')]
     if cur:
-        rows += [('Edit scope', 'document-edit-symbolic', str(cur / 'scope.txt')),
-                 ('Open folder', 'folder-open-symbolic', str(cur))]
-    rows += [(n, 'folder-symbolic', 'active' if cur and cur.name == n else 'switch to this') for n in names]
-    sel = _pick('Engagements', rows, back=True)
-    if sel == BACK:
-        return menu()
-    if sel == 'New engagement…':
-        name = _pick('New engagement', [], placeholder='Name, e.g. home-lab or client-2026-q4', free=True).strip()
-        if name:
-            eng = new_engagement(name)
-            subprocess.Popen(['xdg-open', str(eng / 'scope.txt')], start_new_session=True)
-    elif sel == 'Edit scope' and cur:
-        subprocess.Popen(['xdg-open', str(cur / 'scope.txt')], start_new_session=True)
-    elif sel == 'Open folder' and cur:
-        subprocess.Popen(['xdg-open', str(cur)], start_new_session=True)
-    elif sel in names:
-        ACTIVE.parent.mkdir(parents=True, exist_ok=True); ACTIVE.write_text(sel)
-        subprocess.run(['notify-send', 'Security lab', f'Active engagement: {sel}'])
-    return 0
+        rows += [('Add authorized scope…', 'list-add-symbolic', 'Confirm an endpoint, network, resolver or address pin'),
+                 ('Open engagement folder', 'folder-open-symbolic', str(cur))]
+    rows += [(f'Use {n}', 'folder-symbolic', 'Active' if cur and cur.name == n else 'Switch engagement') for n in names]
+    selected = _pick('Engagements', rows, back=True)
+    if selected == 'New engagement…':
+        name = _pick('New engagement', [], placeholder='Name, e.g. home-lab or client-q4', free=True, back=True)
+        if name and name != BACK:
+            return new_engagement(name)
+    elif selected == 'Add authorized scope…' and cur:
+        add_target_menu(cur)
+        return cur
+    elif selected == 'Open engagement folder' and cur:
+        subprocess.Popen(['xdg-open', str(cur)], cwd=cur, env=launch_env(), start_new_session=True)
+    elif selected.startswith('Use ') and selected[4:] in names:
+        eng = engagement_named(selected[4:])
+        if eng:
+            activate(eng)
+            return eng
+    return None
 
-def recipe_menu():
+def recipe_target(eng, key):
+    while True:
+        targets = compatible_targets(key, scope(eng))
+        rows = [(target, 'network-server-symbolic', 'In scope')
+                for target, (argv, _) in targets.items() if argv]
+        errors = [error for _, error in targets.values() if error]
+        hint = next((error for error in errors if error.startswith(('Add exactly', 'Authorize'))),
+                    errors[0] if errors else 'Authorize an endpoint, address, or resolver')
+        rows.append(('Add authorized scope…', 'list-add-symbolic', hint if not rows else
+                     'Add an endpoint, resolver or address pin'))
+        selection = _pick(f'{key} · {eng.name}', rows, placeholder='Select one compatible scope entry', back=True)
+        if selection == 'Add authorized scope…':
+            add_target_menu(eng)
+        elif selection in targets and targets[selection][0]:
+            return selection
+        else:
+            return BACK if selection == BACK else ''
+
+
+def run_action(key):
+    if key not in RECIPES and key not in ACTIONS:
+        raise ValueError('Unknown workbench action.')
     eng = active()
     if not eng:
-        return engagement_menu()
-    targets = scope(eng)
-    if not targets:
-        subprocess.run(['notify-send', 'Security lab', f'No targets in scope yet. Add them to {eng / "scope.txt"}'])
-        subprocess.Popen(['xdg-open', str(eng / 'scope.txt')], start_new_session=True)
-        return 0
-    rec = _pick(f'Recipe · {eng.name}', [(k, 'media-playback-start-symbolic', v[0] + ('' if shutil.which(v[1][0]) else ' · missing'))
-                                         for k, v in RECIPES.items()], back=True)
-    if rec == BACK:
-        return menu()
-    if rec not in RECIPES:
-        return 0
-    tgt = _pick(f'{rec} · target', [(t, 'network-server-symbolic', 'in scope') for t in targets], back=True)
-    if tgt == BACK:
-        return recipe_menu()
-    if tgt:
-        _term('run', rec, tgt)
-    return 0
+        eng = engagement_menu()
+        if not eng:
+            return BACK
+    if key in RECIPES:
+        template = RECIPES[key][1]
+        if not template:
+            message('Saved evidence only', 'Use the tool’s evidence action or search for a saved text or JSON report.')
+            return BACK
+        missing = [p for p in {template[0], 'bash', 'kitty'} if not tool_which(p)]
+    else:
+        action = ACTIONS[key]
+        needs = [action['argv'][0], 'kitty', *action.get('requires', [])]
+        if action.get('review'):
+            needs.append('bash')
+        missing = [p for p in needs if p != '@seclab' and not tool_which(p)]
+    if missing:
+        message('Missing prerequisite', ', '.join(sorted(missing)))
+        return BACK
+    if key in RECIPES:
+        target = recipe_target(eng, key)
+        if not target or target == BACK:
+            return BACK
+        preview = build(key, target, '<unique scans/ prefix>', scope(eng))
+        return terminal(eng, ['run', key, target], preview,
+                        'Review the destination and command. Press Enter to run.')
+    if ready_state(action).startswith('Cached DB missing'):
+        message('Cached database required', 'Populate the database in your approved tooling environment.')
+        return BACK
+    inputs = []
+    for kind in action.get('inputs', []):
+        value = pick_input(eng, kind, back=True)
+        if not value or value == BACK:
+            return BACK
+        inputs.append(value)
+    preview = local_argv(action, eng, inputs) if action.get('review') else None
+    return terminal(eng, ['_local', key, *inputs], preview, 'Review this local action. Press Enter to run.')
+
+def availability():
+    names = {'bash', 'kitty'} | BY_NAME.keys()
+    for action in ACTIONS.values():
+        names.update([action['argv'][0], *action.get('requires', [])])
+    names.update(argv[0] for _, argv in RECIPES.values() if argv)
+    return {name: tool_which(name) for name in sorted(names - {'@seclab'})}
+
+def action_description(key):
+    return RECIPES[key][0] if key in RECIPES else ACTIONS[key]['label']
+
+def open_tool(name):
+    tool = BY_NAME.get(name)
+    if not tool:
+        raise ValueError(f'Unknown workbench tool: {name}')
+    while True:
+        eng = active()
+        paths = availability()
+        entries = scope(eng) if eng else []
+        choices = {action_description(key): key for key in tool['actions']}
+        rows = [(label, 'utilities-terminal-symbolic', action_status(key, eng, paths, entries))
+                for label, key in choices.items()]
+        title = f'{name} · {eng.name if eng else "No engagement"}'
+        choice = _pick(title, rows, back=True)
+        if choice not in choices:
+            return BACK if choice == BACK else 0
+        if run_action(choices[choice]) != BACK:
+            return 0
 
 def menu():
-    present = {t['category'] for t in TOOLS}
-    cats = [(lbl, icon, f"{sum(1 for t in TOOLS if t['category'] == key)} tools") for key, lbl, icon in CATEGORY_META if key in present]
-    fixed = [('Ask the assistant', 'chat-message-new-symbolic', 'it can run your recipes and tools'),
-             ('Wireless interfaces', 'network-wireless-symbolic', 'list wireless adapters'),
-             ('Check installation', 'emblem-ok-symbolic', 'verify all tools are present')]
-    eng = active()
-    head = [(f'Engagement: {eng.name}' if eng else 'Start an engagement', 'folder-symbolic',
-             f'{len(scope(eng))} targets in scope · switch or new' if eng else 'scope + saved results for a job'),
-            ('Run a recipe', 'media-playback-start-symbolic',
-             'scan an in-scope target, output saved' if eng else 'needs an engagement first')]
-    rows = head + cats + fixed
-    label_to_cat = {lbl: key for key, lbl, _ in CATEGORY_META}
-    selected = _pick('Security lab', rows, grid=True)
-    if not selected:
-        return 0
-    if selected in label_to_cat:
-        return category_menu(label_to_cat[selected], selected)
-    if selected.startswith('Engagement:') or selected == 'Start an engagement':
-        return engagement_menu()
-    if selected == 'Run a recipe':
-        return recipe_menu()
-    if selected == 'Ask the assistant':
-        subprocess.Popen([str(Path.home() / '.local/bin/ai-chat')], start_new_session=True)
-        return 0
-    if selected == 'Wireless interfaces':
-        subprocess.Popen(['kitty', '--hold', '-e', str(Path(__file__).resolve()), 'wifi'], start_new_session=True)
-        return 0
-    if selected == 'Check installation':
-        subprocess.Popen(['kitty', '--hold', '-e', str(Path(__file__).resolve()), 'check'], start_new_session=True)
-        return 0
-    return 1
+    category = {key: label for key, label, _ in CATEGORY_META}
+    while True:
+        eng = active()
+        paths = availability()
+        entries = scope(eng) if eng else []
+        title = f'Security lab · {eng.name if eng else "No engagement"}'
+        rows = [('Engagements…' if eng else 'Start or choose an engagement…', 'folder-symbolic',
+                 f'{len(entries)} scope entries · switch, add scope or open folder' if eng else 'Choose where to keep evidence and scope')]
+        statuses = {key: action_status(key, eng, paths, entries) for key in ACTIONS.keys() | RECIPES.keys()}
+        if not eng:      # the first row says it once
+            statuses = {key: '' if text == NO_ENGAGEMENT else text for key, text in statuses.items()}
+        destinations, actions = {}, []       # tools first, so the list can be browsed; every action after them, for search
+        for tool in TOOLS:
+            name = tool['name']
+            tool_statuses = {statuses[key] for key in tool['actions']}
+            status = f'Missing {name}' if not paths[name] else ''
+            if not status and len(tool_statuses) == 1:
+                status = next(iter(tool_statuses))
+            rows.append((name, 'application-x-executable-symbolic' if tool['gui'] else 'utilities-terminal-symbolic',
+                         ' · '.join(s for s in (tool['description'], category[tool['category']], status) if s)))
+            for key in tool['actions']:
+                label = f'{name} · {action_description(key)}'
+                actions.append((label, 'utilities-terminal-symbolic', statuses[key] or category[tool['category']]))
+                destinations[label] = key
+        rows += actions
+        for key in CATALOGUE['extra'] + [k for k, info in RECIPES.items() if info[1]]:
+            label = f'{key} · {action_description(key)}'
+            if label not in destinations:
+                rows.append((label, 'utilities-terminal-symbolic', statuses[key]))
+                destinations[label] = key
+        selected = _pick(title, rows, placeholder='Search tools, checks and evidence')
+        if selected == rows[0][0]:
+            engagement_menu()
+        elif selected in BY_NAME:
+            if open_tool(selected) != BACK:
+                return 0
+        elif selected in destinations:
+            if run_action(destinations[selected]) != BACK:
+                return 0
+        else:
+            return 0
+
+def approved(line, preview):
+    argv = shlex.split(line)
+    if len(argv) < 3 or argv[0] != 'seclab' or argv[1] not in ('run', '_local'):
+        raise ValueError('Use an existing seclab run or local action command.')
+    eng = require_engagement()
+    if argv[1] == 'run' and len(argv) == 4:
+        checked = build(argv[2], argv[3], '<unique scans/ prefix>', scope(eng))
+    elif argv[1] == '_local' and argv[2] in ACTIONS:
+        checked = local_argv(ACTIONS[argv[2]], eng, argv[3:])
+    else:
+        raise ValueError('Select a valid recipe or local action.')
+    if checked != json.loads(preview):
+        print(terminal_text(shlex.join(checked)))
+        try:
+            if input('Command changed. Press Enter to run or type anything to cancel: '):
+                return 1
+        except EOFError:
+            return 1
+    if argv[1] == 'run':
+        return run_recipe(*argv[2:], expected=checked)
+    return main(argv[1:])
 
 def main(args):
     command = args[0] if args else 'menu'
     rest = args[1:]
     if command == 'menu':
         return menu()
+    if command == 'open':
+        if len(rest) != 1:
+            raise ValueError('Usage: seclab open TOOL')
+        return 0 if open_tool(rest[0]) in (0, BACK) else 1
+    if command == 'preview' and len(rest) == 1 and rest[0] in RECIPES:
+        return 0 if run_action(rest[0]) in (0, BACK) else 1
+    if command == '_local' and rest:
+        return run_local(rest[0], rest[1:])
+    if command == '_approved' and len(rest) == 2:
+        return approved(*rest)
+    if command == '_wps-checklist':
+        print('In the owner-managed AP settings, record the WPS status for each band.\n'
+              'Record whether push-button and PIN modes are enabled and who can change them.\n'
+              'Save the configuration export or a redacted screenshot with its date and firmware version.')
+        return 0
+    if command == '_capture-permissions':
+        dumpcap = tool_which('dumpcap')
+        if not dumpcap:
+            raise ValueError('Missing command: dumpcap')
+        print(f'{dumpcap}: {"executable" if os.access(dumpcap, os.X_OK) else "not executable"}')
+        getcap = tool_which('getcap')
+        if getcap:
+            subprocess.run([getcap, dumpcap], check=False)
+        group_names = {}
+        for line in Path('/etc/group').read_text().splitlines():
+            fields = line.split(':')
+            if len(fields) >= 3 and fields[2].isdigit():
+                group_names[int(fields[2])] = fields[0]
+        groups = [group_names.get(gid, str(gid)) for gid in sorted({os.getgid(), *os.getgroups()})]
+        print('Local groups: ' + ', '.join(groups))
+        print(f'Wireshark group membership: {"yes" if "wireshark" in groups else "no"}')
+        print('Offline capture review needs no live capture privileges.')
+        return 0
     if command == 'list':
         for tool in TOOLS:
-            print(f"{tool['category']:12} {tool['name']:18} {'available' if shutil.which(tool['name']) else 'missing'}")
+            print(f"{tool['category']:12} {tool['name']:18} {'available' if tool_which(tool['name']) else 'missing'}")
         return 0
     if command == 'check':
         if rest and rest[0] not in {t['category'] for t in TOOLS}:
@@ -498,18 +1142,28 @@ def main(args):
         print(new_engagement(' '.join(rest)))
         return 0
     if command == 'use':
-        if not rest or not (ENG_ROOT / rest[0] / 'scope.txt').exists():
+        eng = engagement_named(rest[0]) if len(rest) == 1 else None
+        if not eng:
             raise ValueError('Usage: seclab use NAME (an existing engagement)')
-        ACTIVE.parent.mkdir(parents=True, exist_ok=True); ACTIVE.write_text(rest[0])
+        activate(eng)
         return 0
     if command == 'scope':
-        eng = active()
-        if not eng:
-            raise ValueError('No active engagement. Start one: seclab new NAME')
-        if rest[:1] == ['add'] and rest[1:]:
-            with open(eng / 'scope.txt', 'a') as f:
-                f.write(''.join(t + '\n' for t in rest[1:]))
-        print(f'{eng.name}:'); [print('  ' + t) for t in scope(eng)]
+        eng = require_engagement()
+        if rest:
+            if rest[0] != 'add' or len(rest) < 2:
+                raise ValueError('Usage: seclab scope add TARGET [TARGET ...]')
+            targets = [scope_entry(value) for value in rest[1:]]
+            print('Confirm that these entries are authorized for ' + eng.name + ': ' + ', '.join(targets))
+            try:
+                answer = input('Type yes to add them: ')
+            except EOFError:
+                answer = ''
+            if answer.strip().lower() != 'yes':
+                return 1
+            add_scope(eng, targets)
+        print(f'{eng.name}:')
+        for target in scope(eng):
+            print('  ' + target)
         return 0
     if command == 'run':
         if len(rest) != 2:
@@ -539,7 +1193,7 @@ def main(args):
         return 0
     if command == 'recipes':
         for k, (desc, argv) in RECIPES.items():
-            print(f'{k:16} {desc:36} {" ".join(argv)}')
+            print(f'{k:18}  {desc}  {" ".join(argv) if argv else "(saved evidence)"}')
         return 0
     if command == 'wifi':
         if rest[:1] == ['layout']:
@@ -563,7 +1217,7 @@ def main(args):
             os.execvp('fai', ['fai', 'ask', '--', prompt])
         os.execvp('fai', ['fai', command, *rest])
     if command not in BY_NAME:
-        raise ValueError('Unknown tool. Use seclab list, new, use, scope, run, recipes, finding, findings, report, wifi, ctf, lab, ai, why, rag, or check.')
+        raise ValueError('Unknown tool. Use seclab open TOOL, list, new, use, scope, run, recipes, finding, findings, report, wifi, ctf, lab, ai, why, rag, or check.')
     os.execvp(command, [command, *rest])
 
 if __name__ == '__main__':

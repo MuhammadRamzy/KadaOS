@@ -3,6 +3,7 @@
 No tool is run; the PDF step is skipped (--md path) except for one Markdown → HTML check."""
 import importlib.machinery, importlib.util, os, shutil, tempfile, unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_loader("seclab_r", importlib.machinery.SourceFileLoader("seclab_r", str(ROOT / "config/security/seclab")))
@@ -41,6 +42,55 @@ class Report(unittest.TestCase):
         self.assertIn("- `10.0.0.0/24`", md); self.assertIn("### 1. SQL injection in login", md)
         self.assertIn("#### Remediation", md, "finding sections nest under the finding")
         self.assertIn("`ports` on `10.0.0.5`", md)
+
+    def test_evidence_commands_keep_unique_outputs_and_link_them_in_the_report(self):
+        fixture = self.eng / 'loot' / "case 'one'.pcap"
+        fixture.write_bytes(bytes.fromhex('d4c3b2a1020004000000000000000000ffff000001000000'))
+        fake_bin = self.eng / 'bin'
+        fake_bin.mkdir()
+        fake = fake_bin / 'editcap'
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "from pathlib import Path\n"
+            "import sys\n"
+            "assert sys.argv[1] == '-r' and sys.argv[4:] == ['1-1000']\n"
+            "assert Path(sys.argv[2]).is_file() and Path.cwd() == Path(sys.argv[2]).parents[1]\n"
+            "Path(sys.argv[3]).write_bytes(Path(sys.argv[2]).read_bytes())\n"
+        )
+        fake.chmod(0o700)
+        with patch.dict(os.environ, {'PATH': f'{fake_bin}{os.pathsep}{os.environ["PATH"]}'}):
+            self.assertEqual(sl.run_local('capture-slice', [str(fixture)]), 0)
+            self.assertEqual(sl.run_local('capture-slice', [str(fixture)]), 0)
+        results = sorted((self.eng / 'scans').glob('*.pcapng'))
+        self.assertEqual(len(results), 2)
+        for result in results:
+            self.assertEqual(result.read_bytes(), fixture.read_bytes())
+            link = f'[scans/{result.name}](scans/{result.name})'
+            self.assertIn(link, (self.eng / 'log.md').read_text())
+            self.assertIn(link, sl.report_md(self.eng))
+        self.assertEqual(len(list((self.eng / 'scans').glob('*.txt'))), 2)
+
+    def test_structured_output_is_separate_from_stderr_and_exit_is_recorded(self):
+        fake_bin = self.eng / 'bin'
+        fake_bin.mkdir()
+        fake = fake_bin / 'ldapsearch'
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "assert os.environ['LDAPNOINIT'] == '1'\n"
+            "assert sys.argv[sys.argv.index('-H') + 1] == 'ldap://10.0.0.5:389'\n"
+            "print('dn:')\n"
+            "print('fixture diagnostic', file=sys.stderr)\n"
+            "sys.exit(4)\n"
+        )
+        fake.chmod(0o700)
+        with patch.dict(os.environ, {'PATH': f'{fake_bin}{os.pathsep}{os.environ["PATH"]}'}):
+            self.assertEqual(sl.run_recipe('ldap-rootdse', 'ldap://10.0.0.5:389'), 4)
+        ldif, = (self.eng / 'scans').glob('*.ldif')
+        self.assertEqual(ldif.read_text(), 'dn:\n')
+        self.assertEqual(ldif.with_suffix('.txt').read_text(), 'fixture diagnostic\n')
+        self.assertIn('exit 4', (self.eng / 'log.md').read_text())
+        self.assertIn(f'](scans/{ldif.name})', sl.report_md(self.eng))
 
     def test_write_md_only(self):
         made = sl.write_report(self.eng, pdf=False)

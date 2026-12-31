@@ -4,6 +4,8 @@
   phone                  status: connected?, battery, alerts
   phone setup            once, with the phone on a USB cable: apps, battery settings, clipboard, pairing, alerts
   phone send FILE|URL…   to the phone (Wi-Fi via KDE Connect, else the USB cable)   ·   phone send -t "text"
+  phone send --later …   the same, but if the phone is away it waits and goes out when the phone is back (phone unsend: cancel)
+  phone browse           the phone's files in the file manager (Wi-Fi)
   phone clip             laptop clipboard → phone now (normally automatic)
   phone find             ring the phone (even on silent)
   phone mirror           phone screen in a window (USB cable; clipboard syncs both ways)
@@ -15,7 +17,7 @@
 Three channels that cover for each other: KDE Connect (home Wi-Fi), the USB cable (adb, always works) and ntfy
 (alerts anywhere; also tells you when the KDE Connect link died). Stdlib only.
 """
-import json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
+import fcntl, json, os, re, shlex, shutil, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
 HOME = Path.home()
@@ -26,6 +28,7 @@ DEFAULTS = {"server": "https://ntfy.sh", "topic": "", "push": "away", "detail": 
 KDE_PKG, NTFY_PKG = "org.kde.kdeconnect_tp", "io.heckel.ntfy"
 LINK_DOWN_AFTER = 15 * 60          # phone unreachable this long on the network it was last seen on → alert
 QUEUE_MAX, QUEUE_AGE = 50, 24 * 3600
+LATER_AGE = 7 * 24 * 3600         # a file waiting for the phone longer than this is dropped
 OK, FAIL, USAGE = 0, 1, 2
 
 
@@ -149,14 +152,80 @@ def kde_phone(cfg=None, devs=None):
     return next((d for d in paired if d["id"] == cfg.get("kde_id")), paired[0] if len(paired) == 1 else None)
 
 
+def kde_call(dev_id, plugin, method, *args, iface=None, timeout=4):
+    return run("gdbus", "call", "--session", "--timeout", str(timeout), "--dest", "org.kde.kdeconnect", "--object-path",
+               f"/modules/kdeconnect/devices/{dev_id}/{plugin}", "--method", f"{iface or 'org.kde.kdeconnect.device.' + plugin}.{method}", *args, timeout=timeout + 1)
+
+
+def kde_props(dev_id, plugin):
+    r = kde_call(dev_id, plugin, "GetAll", f"org.kde.kdeconnect.device.{plugin}", iface="org.freedesktop.DBus.Properties")
+    return "" if r.returncode else r.stdout
+
+
 def kde_battery(dev_id):
     """(percent, charging) from KDE Connect's battery plugin over D-Bus, or (None, None)."""
-    r = run("gdbus", "call", "--session", "--dest", "org.kde.kdeconnect", "--object-path",
-            f"/modules/kdeconnect/devices/{dev_id}/battery", "--method", "org.freedesktop.DBus.Properties.GetAll",
-            "org.kde.kdeconnect.device.battery", timeout=4)
-    m, c = re.search(r"'charge': <(-?\d+)>", r.stdout), re.search(r"'isCharging': <(true|false)>", r.stdout)
-    if r.returncode or not m or int(m[1]) < 0: return None, None
+    t = kde_props(dev_id, "battery")
+    m, c = re.search(r"'charge': <(-?\d+)>", t), re.search(r"'isCharging': <(true|false)>", t)
+    if not m or int(m[1]) < 0: return None, None
     return int(m[1]), (c[1] == "true") if c else None
+
+
+def kde_signal(dev_id):
+    """'5G', 'LTE'… from the phone's mobile network, None when it has no signal or doesn't say."""
+    t = kde_props(dev_id, "connectivity_report")
+    n, b = re.search(r"'cellularNetworkType': <'([^']+)'>", t), re.search(r"'cellularNetworkStrength': <(-?\d+)>", t)
+    return n[1] if n and b and int(b[1]) > 0 and n[1] != "Unknown" else None
+
+
+# ───────────────────────── waiting for the phone (send --later) ─────────────────────────
+def outbox(change=None):
+    """The items waiting: [{"kind": "share"|"text", "value", "t"}]. change(items) → the new list. Its own file and lock:
+    the panel, the watcher and a terminal may all touch it."""
+    path = STATE.with_name("phone-outbox.json"); path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        items = load(path, {"items": []})["items"]
+        if change: items = change(items); save(path, {"items": items})
+        return items
+
+
+def deliver(items, cfg, ph):
+    """Send what can go now, Wi-Fi first, then the cable. Returns (left, the ways used, last error)."""
+    left, ways, err = list(items), [], ""
+    if ph and ph["reachable"]:
+        failed = []
+        for i in left:
+            r = kde("-d", ph["id"], "--share-text" if i["kind"] == "text" else "--share", i["value"], timeout=60)
+            if r.returncode: failed.append(i); err = (r.stderr or r.stdout).strip()[-200:]
+        if len(failed) < len(left): ways.append("wifi")
+        left = failed
+    cable = adb_phone(cfg) if any(i["kind"] == "share" for i in left) else None
+    if cable:
+        failed = []
+        for i in left:
+            t = i["value"]
+            if i["kind"] == "text": failed.append(i); continue
+            r = (adb(cable["serial"], "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", shlex.quote(t)) if URL_RE.match(t)
+                 else adb(cable["serial"], "push", t, "/sdcard/Download/", timeout=600))
+            if r.returncode: failed.append(i); err = f"USB send failed: {(r.stderr or r.stdout).strip()[-200:]}"
+        if len(failed) < len(left): ways.append("cable")
+        left = failed
+    return left, ways, err
+
+
+def flush_outbox(cfg, ph, now):
+    """The phone is back: send what was waiting. Items leave the list only once sent, so a crash can't lose one."""
+    items = outbox()
+    if not items: return 0
+    gone = [i for i in items if now - i["t"] > LATER_AGE or (i["kind"] == "share" and not URL_RE.match(i["value"]) and not Path(i["value"]).exists())]
+    todo = [i for i in items if i not in gone]
+    left, _, _ = deliver(todo, cfg, ph)
+    outbox(lambda cur: [i for i in cur if i not in gone and (i in left or i not in todo)])
+    sent = len(todo) - len(left)
+    if sent or gone:
+        run("notify-send", "-a", "Phone", f"Sent {sent} waiting item{'s' * (sent != 1)} to the phone" if sent else "Couldn't send everything to the phone",
+            f"{len(gone)} not sent: moved, deleted or too old" if gone else "")
+    return sent
 
 
 def parse_peer(ss_text, mine=()):
@@ -292,7 +361,7 @@ def tick(now=None):
     if not ph: return out
     if not ph["reachable"]: ph = wake(cfg) or ph
     st, net = state(), net_id()
-    if ph["reachable"]: remember_peer(st, net)
+    if ph["reachable"]: remember_peer(st, net); flush_outbox(cfg, ph, now)
     p = link_problem(ph["reachable"], st, net, now)
     save(STATE, st)
     if p: out[f"phone-link:{ph['id']}"] = list(p)
@@ -306,6 +375,8 @@ def status():
         st["seen"], st["seen_net"] = time.time(), net_id(); remember_peer(st, st["seen_net"]); save(STATE, st)
     bat, charging = kde_battery(ph["id"]) if ph and ph["reachable"] else (None, None)
     return {"kdeconnect": have("kdeconnect-cli"), "phone": ph, "battery": bat, "charging": charging,
+            "signal": kde_signal(ph["id"]) if ph and ph["reachable"] else None,
+            "waiting": [i["value"] if i["kind"] == "text" or URL_RE.match(i["value"]) else Path(i["value"]).name for i in outbox()],
             "cable": cable, "alerts": {"topic": cfg["topic"], "rule": cfg["push"], "detail": cfg["detail"],
                                        "queued": len(st["queue"]), "last": st["last_push"]},
             "seen": st.get("seen") or None, "laptop_ip": laptop_ip()}
@@ -345,25 +416,40 @@ def send_targets(items):
 
 
 def cmd_send(args):
+    later = args[:1] == ["--later"]; args = args[later:]
     text = " ".join(args[1:]).strip() if args[:1] in (["-t"], ["--text"]) else None
-    if text == "" or (text is None and not args): raise Fail('Usage: phone send FILE… | URL | -t "text"', USAGE)
-    targets = [] if text is not None else send_targets(args)
+    if text == "" or (text is None and not args): raise Fail('Usage: phone send [--later] FILE… | URL | -t "text"', USAGE)
+    now = time.time()
+    items = [{"kind": "text", "value": text, "t": now}] if text is not None else [{"kind": "share", "value": t, "t": now} for t in send_targets(args)]
     cfg = config(); ph = kde_phone(cfg)
     if ph and not ph["reachable"]: ph = wake(cfg) or ph
-    if ph and ph["reachable"]:
-        rs = [kde("-d", ph["id"], "--share-text", text)] if text is not None else [kde("-d", ph["id"], "--share", t, timeout=60) for t in targets]
-        bad_ = [r for r in rs if r.returncode]
-        if not bad_: say(good(f"✓ sent to {ph['name']} over Wi-Fi")); return OK
-        say(warn(f"Wi-Fi send failed ({(bad_[0].stderr or bad_[0].stdout).strip()[:120]}); trying the cable…"))
-    cable = adb_phone(cfg)
-    if cable and text is None:
-        for t in targets:
-            r = (adb(cable["serial"], "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", t) if URL_RE.match(t)
-                 else adb(cable["serial"], "push", t, "/sdcard/Download/", timeout=600))
-            if r.returncode: raise Fail(f"USB send failed: {(r.stderr or r.stdout).strip()[-200:]}")
-        say(good("✓ sent over the USB cable") + dim(" (files are in the phone's Download folder)")); return OK
-    raise Fail("The phone isn't reachable: same Wi-Fi as the laptop? KDE Connect open on the phone? "
+    left, ways, err = deliver(items, cfg, ph)
+    if "wifi" in ways: say(good(f"✓ sent to {ph['name']} over Wi-Fi"))
+    if "cable" in ways: say(good("✓ sent over the USB cable") + dim(" (files are in the phone's Download folder)"))
+    if not left: return OK
+    if later and ph:
+        outbox(lambda cur: (cur + left)[-QUEUE_MAX:])
+        say(warn("Phone is away: it goes out when the phone is back")); return OK
+    raise Fail(err or "The phone isn't reachable: same Wi-Fi as the laptop? KDE Connect open on the phone? "
                "Or plug in the USB cable. `phone doctor` checks everything.")
+
+
+def cmd_unsend(args):
+    n = len(outbox()); outbox(lambda _: [])
+    say(f"Cancelled {n} waiting item{'s' * (n != 1)}" if n else "Nothing was waiting"); return OK
+
+
+def cmd_browse(args):
+    ph = kde_phone()
+    if ph and not ph["reachable"]: ph = wake() or ph
+    if not (ph and ph["reachable"]): raise Fail("The phone isn't connected over Wi-Fi (phone doctor).")
+    if "true" not in kde_call(ph["id"], "sftp", "mountAndWait", timeout=30).stdout:
+        why = re.search(r"'(.+)'", kde_call(ph["id"], "sftp", "getMountError").stdout)
+        raise Fail(why[1] if why else "The phone didn't share its files: in KDE Connect on the phone, allow “Filesystem expose”.")
+    m = re.search(r"'(/[^']+)': <", kde_call(ph["id"], "sftp", "getDirectories").stdout) or re.search(r"'(/[^']+)'", kde_call(ph["id"], "sftp", "mountPoint").stdout)
+    if not m: raise Fail("The phone didn't say where its files are.")
+    subprocess.Popen(["xdg-open", m[1]], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    say(good("✓ opened the phone's files")); return OK
 
 
 def cmd_clip(args):
@@ -566,7 +652,7 @@ def cmd_set(args):
     set_option(*args); say(good(f"✓ {args[0]} = {args[1]}")); return OK
 
 
-COMMANDS = {"status": cmd_status, "send": cmd_send, "clip": cmd_clip, "find": cmd_find, "ring": cmd_find, "mirror": cmd_mirror,
+COMMANDS = {"status": cmd_status, "send": cmd_send, "unsend": cmd_unsend, "browse": cmd_browse, "clip": cmd_clip, "find": cmd_find, "ring": cmd_find, "mirror": cmd_mirror,
             "get": cmd_get, "push": cmd_push, "doctor": cmd_doctor, "setup": cmd_setup, "set": cmd_set, "_alert": cmd_alert, "_tick": cmd_tick, "_bar": cmd_bar}
 
 

@@ -278,7 +278,7 @@ def main():
             Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
             Win(self).present()
 
-    App().run([])
+    import gpu; gpu.integrated(App()).run([])
     if result["code"] == 0 and result["v"] is not None:
         print(result["v"]); return 0
     return result["code"]

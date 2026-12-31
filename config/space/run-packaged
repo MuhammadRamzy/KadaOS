@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Launch a tool from a user-owned Ubuntu package tree, when present.
+set -e
+command="${0##*/}"
+root="$(dirname "$(readlink -f "$0")")/runtime/usr"
+lib="$root/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PYTHONPATH="$root/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
+case "$command" in
+    gnuradio-companion)
+        export GRC_BLOCKS_PATH="$root/share/gnuradio/grc/blocks${GRC_BLOCKS_PATH:+:$GRC_BLOCKS_PATH}" ;;
+    satdump-ui)
+        cd "$root/share/satdump" ;;
+    stellarium)
+        export STELLARIUM_DATA_ROOT="$root/share/stellarium" ;;
+esac
+exec "$root/bin/$command" "$@"

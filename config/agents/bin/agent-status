@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Waybar: running agent sessions (tmux ag-*); hidden when none. Turns orange ("waiting") when an agent
 # is asking you something: an approval prompt on screen, or it rang the terminal bell.
-WAIT_RE='Do you want to|Allow (this|command|execution)|Approve|\(y/n\)|\[Y/n\]|\[y/N\]|Press Enter to|Waiting for (your|user) (input|approval)|❯ 1\. Yes'
+WAIT_RE='Do you want to|Allow (this|command|execution)|Approve\?|\(y/n\)|\[Y/n\]|\[y/N\]|Press Enter to|Waiting for (your|user) (input|approval)|❯ 1\. Yes'
 sessions=$(tmux ls -F '#S' 2>/dev/null | grep '^ag-')
 [ -z "$sessions" ] && { echo '{"text":"","class":"none"}'; exit 0; }
 n=0; waiting=0; tip=""

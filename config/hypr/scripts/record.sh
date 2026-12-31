@@ -76,7 +76,12 @@ case ${1:-menu} in
   stop) stop;;
   toggle) if recording; then stop; else exec "$0" menu; fi;;
   status) status;;
-  bar) while :; do status; sleep 1; done;;   # the bar item (waybar keeps it running); two tiny checks a second
+  bar)   # the bar item (waybar keeps it running). Leaves with the bar: every restart used to leave one behind
+    read -r _ _ _ parent _ < /proc/$$/stat; exec 3<> <(:); last=     # read -t on a silent pipe = a sleep without a process
+    while read -r _ _ _ now _ < /proc/$$/stat && [ "$now" = "$parent" ]; do
+      s=$(status); [ "$s" = "$last" ] || printf '%s\n' "$s"; last=$s
+      read -r -t 1 -u 3 _
+    done;;
   menu)
     recording && { stop; exit 0; }
     c=$(printf '%s\n' \

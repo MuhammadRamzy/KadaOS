@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Space
+Comment=Track satellite passes, capture radio recordings, and decode telemetry
+Icon=network-wireless-symbolic
+Exec=kada-space
+Terminal=false
+Categories=Science;Astronomy;
+Keywords=satellite;pass;orbit;gpredict;SDR;GNU Radio;SatDump;HEX20;KOYO;NILA;
+Actions=Track;Radio;
+
+[Desktop Action Track]
+Name=Track & Observe
+Exec=kada-space gui track
+
+[Desktop Action Radio]
+Name=Receive & Decode
+Exec=kada-space gui radio

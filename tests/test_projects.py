@@ -29,6 +29,18 @@ class Projects(unittest.TestCase):
         self.assertEqual((i["branch"], i["changed"], i["ahead"], i["behind"], i["last_msg"]), ("main", 1, 1, 0, "second"))
         self.assertIn("1 changed", prj.summary(i)); self.assertIn("↑1 to push", prj.summary(i))
 
+    def test_a_branch_that_was_never_pushed_is_not_up_to_date(self):
+        self.assertEqual(prj.info(self.repo)["local"], 0)
+        git(self.repo, "checkout", "-qb", "idea"); self.assertEqual(prj.info(self.repo)["local"], 0, "nothing new on it yet")
+        git(self.repo, "commit", "-qm", "x", "--allow-empty"); i = prj.info(self.repo)
+        self.assertEqual((i["ahead"], i["local"]), (None, 1)); self.assertIn("1 commit only on this laptop", prj.summary(i))
+
+    def test_repos_one_folder_deeper_but_not_inside_a_repo(self):
+        for d in ("client/api", "app/vendored"): (self.t / "Projects" / d / ".git").mkdir(parents=True)
+        self.assertEqual([p.name for p in prj.repos()], ["app", "api"])
+        self.assertEqual({prj.web_url(u) for u in ("git@github.com:a/b.git", "https://github.com/a/b", "https://x@github.com/a/b.git")}, {"https://github.com/a/b"})
+        self.assertEqual(prj.web_url("git@gitlab.com:a/b.git"), "")
+
     def test_counts_and_ci(self):
         self.assertEqual(prj.parse_counts("2\t5\n"), (5, 2)); self.assertEqual(prj.parse_counts(""), (None, None))
         self.assertEqual(prj.ci_state({"status": "completed", "conclusion": "failure"}), "fail")

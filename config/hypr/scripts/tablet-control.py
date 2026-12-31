@@ -60,14 +60,17 @@ def edge_step(x, right, title, armed):
 def running_pid():
     try:
         pid = int(PIDFILE.read_text())
-        os.kill(pid, 0)
-        return pid
+        # after a crash the number may belong to another program: never report or stop that one
+        return pid if b"tablet-control" in Path(f"/proc/{pid}/cmdline").read_bytes() else None
     except (OSError, ValueError):
         return None
 
 
+def bar(): subprocess.run(["pkill", "-RTMIN+18", "waybar"], check=False)      # its icon follows at once
+
+
 def run():
-    PIDFILE.write_text(str(os.getpid()))
+    PIDFILE.write_text(str(os.getpid())); bar()
     env = os.environ | {"SDL_VIDEODRIVER": "wayland"}   # native pointer lock on Hyprland
     with LOG.open("w") as log:
         scrcpy = subprocess.Popen(["scrcpy", "--no-video", "--no-audio", "--mouse=uhid", "--keyboard=uhid",
@@ -98,7 +101,7 @@ def run():
                 scrcpy.kill()
         elif not stop:
             notify("Pad disconnected; control stopped. Details: " + str(LOG))
-        PIDFILE.unlink(missing_ok=True)
+        PIDFILE.unlink(missing_ok=True); bar()
 
 
 def start():

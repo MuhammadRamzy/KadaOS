@@ -33,11 +33,17 @@
 ## Cross-review
 `agent-review --by codex|claude|agy [--base main]` has a different agent review the current changes, read-only, and saves the review to `docs/reviews/`. It's also in Super + K → Cross-review.
 
+## Watch Codex from your phone or another computer
+`codex remote-control start` makes this laptop available to your own Codex account (it shows up as this laptop's name). `codex remote-control pair`
+prints a short-lived code to connect a device; `codex remote-control stop` ends it. It is off after a restart until you start it again.
+Whoever is paired can run Codex here, so share the code with nobody. One-off `codex exec` runs may not appear there.
+
 ## Local AI inside every agent (MCP server "local-tools")
 All agents can call these tools on your laptop. They're free and private:
 - `local_ai`: bulk summarize, classify, extract or translate with the local model, which saves your paid usage.
 - `search_files` / `ask_files`: search your own documents and projects by meaning.
-- `system_status` / `system_command`: live laptop facts. These are read-only and use an allow-list.
+- `system_status` / `system_command`: live laptop facts. These are read-only and use an allow-list; pipes into head, tail, grep, sort and similar work.
+- `laptop_check`: projects with unfinished work, ports, coding agents, disk, security, updates, battery wear, fans. Read-only; it never returns your messages.
 
 Check it's connected: `claude mcp list` · `codex mcp list` · `agy mcp list`.
 

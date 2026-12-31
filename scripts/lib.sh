@@ -10,6 +10,7 @@ apt_try(){ # install each package separately so one missing pkg doesn't abort
       log "installed $p"
     else
       log "FAILED/unavailable: $p"
+      [ -n "${KADA_MISSING:-}" ] && echo "$p" >>"$KADA_MISSING"   # the menu lists these at the end
     fi
   done
 }

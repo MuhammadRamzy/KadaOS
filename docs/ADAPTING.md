@@ -1,5 +1,7 @@
 # Adapting KadaOS
 
+This page is for an installed KadaOS. Want just an idea or two on your own setup? [Build your own with your agent](BUILD_WITH_YOUR_AGENT.md).
+
 KadaOS is one person's workflow, written to be changed. After any edit in the repo, apply it with the installer step that
 owns the file (shown below), then `bash scripts/desktop-check.sh` to confirm the desktop matches.
 

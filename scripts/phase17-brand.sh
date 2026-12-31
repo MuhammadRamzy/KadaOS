@@ -3,6 +3,8 @@
 #   Boot (Plymouth): graphite, the KadaOS mark as glass with its cursor glowing (the login's look, smaller).
 #   Login (GDM): a copy of Ubuntu's login theme on the KadaOS backdrop (the mark as glass), names without avatar cards,
 #   chosen through Ubuntu's own gdm-theme.gresource switch. Rerun after a big Ubuntu upgrade to refresh the copy.
+#   With one person on the machine the login opens straight on the password box (config/brand/greeter-patch.py;
+#   refreshed after every apt run, and dropped by itself if GNOME's code changes).
 #   bash scripts/phase17-brand.sh          apply          bash scripts/phase17-brand.sh undo     back to Ubuntu's
 # shellcheck disable=SC2024 # setup.log belongs to the invoking user.
 set -u
@@ -20,6 +22,9 @@ STATE=/var/lib/kadaos   # what was selected before us, so undo can put it back
 # Early KMS: load the panel's GPU driver inside the boot image, so the splash starts on the real display. Without it the
 # splash draws on the firmware framebuffer, the driver takes over after switch-root, and the screen blanks and redraws.
 KMS=/etc/dracut.conf.d/10-kadaos-early-kms.conf
+# the greeter's one-person shortcut: a patched copy of GNOME's loginDialog.js that only the greeter's shell reads
+GPATCH=/usr/local/lib/kadaos/greeter-patch.py; GOVERLAY=/usr/share/kadaos/greeter
+GDROPIN=/etc/systemd/user/org.gnome.Shell@gdm.service.d/kadaos-greeter.conf; GAPT=/etc/apt/apt.conf.d/99kadaos-greeter
 boot_gpu() { for d in /sys/bus/pci/devices/*; do
   [ "$(cat "$d/boot_vga" 2>/dev/null)" = 1 ] && [ -e "$d/driver" ] && basename "$(readlink "$d/driver")"; done; return 0; }
 
@@ -63,6 +68,7 @@ if [ "${1:-}" = undo ]; then
     echo "Rebuilding the boot image (a minute)…"; sudo update-initramfs -u >>"$LOG" 2>&1
   fi
   greeter_settings undo; sudo rm -f "$BACKDROP" /usr/share/pixmaps/kadaos-login.png
+  sudo rm -f "$GDROPIN" "$GAPT" "$GPATCH"; sudo rm -rf "${GOVERLAY:?}"
   if [ -e "$GTHEME/gnome-shell-theme.gresource" ] && alt_restore gdm-theme.gresource "$GTHEME/gnome-shell-theme.gresource"; then
     sudo rm -rf "${GTHEME:?}"
   fi
@@ -106,6 +112,14 @@ if [ -f "$GREETER" ]; then
     rm -rf "${out%/*}"
   else
     log "phase17: couldn't build the login theme; only the accent is set"
+  fi
+  # one person: open on the password box. The drop-in is scoped to the greeter (org.gnome.Shell@gdm), not your sessions.
+  if sudo install -D -m 755 "$root/config/brand/greeter-patch.py" "$GPATCH" && sudo python3 -I "$GPATCH" "$GOVERLAY"; then
+    printf '[Service]\nEnvironment=G_RESOURCE_OVERLAYS=/org/gnome/shell/gdm=%s\n' "$GOVERLAY" | sudo install -D -m 644 /dev/stdin "$GDROPIN"
+    printf 'DPkg::Post-Invoke { "if [ -x %s ]; then python3 -I %s %s || true; fi"; };\n' "$GPATCH" "$GPATCH" "$GOVERLAY" |
+      sudo install -D -m 644 /dev/stdin "$GAPT"
+  else
+    log "phase17: GNOME's login code changed; the login keeps its name list"
   fi
   log "phase17: login screen set (you'll see it next time you log in)"
 else

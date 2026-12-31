@@ -27,9 +27,10 @@ for d in "$HOME"/Projects/* "$HOME"/Workspaces/* "$HOME/KadaOS"; do
   projects+=("$d")
 done
 
+rc=0
 for d in "${projects[@]}"; do
   n=$(basename "$d"); t="$V/Projects/$n"
-  python3 "$root/scripts/vault-copy.py" "$d" "$t" || exit 1
+  python3 "$root/scripts/vault-copy.py" "$d" "$t" || { echo "vault: $n not copied" >&2; rc=1; }   # one bad project must not stop the others
 done
 
 # dashboard
@@ -56,3 +57,4 @@ done
   echo; echo "## Your notes"; echo "- Capture ideas in **Inbox/** and keep long-lived notes in **Notes/**. The sync never touches either folder."
 } > "$V/00 Home.md"
 echo "vault: $V (${#projects[@]} projects)"
+exit "$rc"

@@ -2,9 +2,10 @@
 """Tests for `board` (config/remote/board.py).
 
 Unit tests use a throwaway HOME. The integration tests talk real SSH to a throwaway device: a tiny Alpine container
-running sshd on 127.0.0.1 (skipped with a reason if Docker isn't usable). Nothing touches ~/.ssh or the live desktop.
+running sshd on 127.0.0.1 (skipped with a reason if neither Podman nor Docker is usable). Nothing touches ~/.ssh or the live desktop.
 """
 import importlib.util, ipaddress, json, os, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,7 +15,7 @@ board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 
 IMAGE = "myos-board-test-device:1"
-DOCKERFILE = """FROM alpine:3
+DOCKERFILE = """FROM docker.io/library/alpine:3
 RUN apk add --no-cache openssh-server openssh-sftp-server tmux rsync bash sudo python3 && ssh-keygen -A \\
  && adduser -D -s /bin/bash dev && passwd -u dev && echo 'dev ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/dev \\
  && mkdir -p /home/dev/.ssh && chmod 700 /home/dev/.ssh && chown -R dev /home/dev/.ssh \\
@@ -261,6 +262,22 @@ class JobsAndWatch(unittest.TestCase):
         time.sleep(0.3)
         self.assertFalse(Path(f"/proc/{pid}").exists() and "sleep" in Path(f"/proc/{pid}/cmdline").read_text(errors="ignore"))
 
+    def test_changed_hostkey_needs_you(self):
+        """-y, or no terminal, must never accept a different key, even for a device you flashed."""
+        with mock.patch.object(board, "tty", return_value=False), mock.patch.object(board, "forget_hostkeys") as forget:
+            self.assertFalse(board.handle_hostkey_change("pi", {"flashed_at": "2026-12-01 10:00"}, ""))
+        forget.assert_not_called()
+
+    def test_tunnels_ignore_reused_pids(self):
+        with mock.patch.object(board, "load_state", return_value={"pi": {"tunnels": [{"pid": os.getpid(), "spec": "-L80"}]}}):
+            self.assertEqual(board.tunnels(), {})
+
+    def test_backup_drive_is_never_offered(self):
+        (self.t / "myos-backup").mkdir()
+        disk = lambda m: [{"name": "sda", "path": "/dev/sda", "type": "disk", "size": 1 << 40, "tran": "usb", "mountpoints": [m]}]
+        self.assertEqual(board.safe_disks(disk(str(self.t))), [])
+        self.assertEqual(len(board.safe_disks(disk("/nowhere"))), 1)
+
     def test_device_problems(self):
         now = 100000
         self.assertEqual(board.device_problems("pi", {"state": "offline"}, now - 60, now), {}, "brief drop: quiet")
@@ -292,6 +309,15 @@ class Network(unittest.TestCase):
             self.assertFalse(board.local_net_ok(ipaddress.ip_address("8.8.8.8")))
             self.assertFalse(board.local_net_ok(ipaddress.ip_network("1.1.1.0/24")))
         finally: board.local_nets = orig
+
+    def test_turning_a_link_off_reports_failure(self):
+        from types import SimpleNamespace as NS
+        from unittest.mock import patch
+        for active, rc, fails in ((True, 1, True), (True, 0, False), (False, 1, False)):
+            with self.subTest(active=active, rc=rc), patch.object(board, "nm_active", return_value=active), \
+                 patch.object(board, "sh", return_value=NS(returncode=rc, stderr="no", stdout="")):
+                if fails: self.assertRaises(board.Fail, board.nm_down, "c", "it")
+                else: board.nm_down("c", "it")
 
     def test_port_lists_are_validated_before_expanding(self):
         self.assertEqual(board.parse_ports("22, 80,8000-8002,80"), [22, 80, 8000, 8001, 8002])
@@ -352,11 +378,14 @@ class PathRace(unittest.TestCase):
 
 
 # ───────────────────────────── integration: real ssh to a throwaway device ─────────────────────────────
+ENGINE = "podman" if shutil.which("podman") else "docker"      # rootless: no docker group needed
+
+
 def docker_ok():
-    if not shutil.which("docker"): return "docker not installed"
-    if subprocess.run(["docker", "info"], capture_output=True, timeout=20).returncode != 0: return "docker not running"
-    if subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode != 0:
-        r = subprocess.run(["docker", "build", "-q", "-t", IMAGE, "-"], input=DOCKERFILE, text=True, capture_output=True, timeout=300)
+    if not shutil.which(ENGINE): return "no podman or docker"
+    if subprocess.run([ENGINE, "info"], capture_output=True, timeout=20).returncode != 0: return f"{ENGINE} not usable"
+    if subprocess.run([ENGINE, "image", "inspect", IMAGE], capture_output=True).returncode != 0:
+        r = subprocess.run([ENGINE, "build", "-q", "-t", IMAGE, "-"], input=DOCKERFILE, text=True, capture_output=True, timeout=300)
         if r.returncode != 0: return "couldn't build the test device image (offline?): " + r.stderr[-200:]
     return ""
 
@@ -373,9 +402,9 @@ class RealDevice(unittest.TestCase):
         (t / ".ssh/config.d").mkdir(parents=True); os.chmod(t / ".ssh", 0o700)
         (t / "s").mkdir(mode=0o700)
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(t / ".ssh/id_ed25519")], check=True)
-        cls.cid = subprocess.run(["docker", "run", "-d", "--rm", "-p", "127.0.0.1::22", IMAGE], capture_output=True,
+        cls.cid = subprocess.run([ENGINE, "run", "-d", "--rm", "-p", "127.0.0.1::22", IMAGE], capture_output=True,
                                  text=True, check=True).stdout.strip()
-        cls.port = int(subprocess.run(["docker", "port", cls.cid, "22"], capture_output=True, text=True).stdout.split(":")[-1])
+        cls.port = int(subprocess.run([ENGINE, "port", cls.cid, "22"], capture_output=True, text=True).stdout.split(":")[-1])
         pub = (t / ".ssh/id_ed25519.pub").read_text()
         cls.dexec("sh", "-c", f"echo '{pub.strip()}' > /home/dev/.ssh/authorized_keys && chown dev /home/dev/.ssh/authorized_keys "
                               "&& chmod 600 /home/dev/.ssh/authorized_keys")
@@ -393,11 +422,11 @@ class RealDevice(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         subprocess.run(["ssh", "-F", str(cls.t / "sshcfg"), "-O", "exit", "dev1"], capture_output=True)
-        subprocess.run(["docker", "rm", "-f", cls.cid], capture_output=True)
+        subprocess.run([ENGINE, "rm", "-f", cls.cid], capture_output=True)
         shutil.rmtree(cls.t, True)
 
     @classmethod
-    def dexec(cls, *a): return subprocess.run(["docker", "exec", cls.cid, *a], capture_output=True, text=True, check=True)
+    def dexec(cls, *a): return subprocess.run([ENGINE, "exec", cls.cid, *a], capture_output=True, text=True, check=True)
 
     def b(self, *a, input=None, timeout=60):
         return subprocess.run([sys.executable, str(SRC), *a], env=self.env, capture_output=True, text=True,
@@ -457,7 +486,7 @@ class RealDevice(unittest.TestCase):
         time.sleep(1)
         r = self.b("run", "dev1", "--", "true")
         self.assertEqual(r.returncode, board.HOSTKEY, r.stdout + r.stderr)
-        self.assertIn("forget", r.stderr)
+        self.assertIn("board trust", r.stderr)
         self.assertEqual(self.b("forget", "dev1").returncode, 0)
         r = self.b("info", "dev1")     # interactive-less: trusts on first use again only via ensure_connected tty path
         r = subprocess.run(["ssh", "-F", str(self.t / "sshcfg"), "-o", "StrictHostKeyChecking=accept-new", "dev1", "true"],

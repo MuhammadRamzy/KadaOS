@@ -4,6 +4,9 @@ After=network.target
 
 [Service]
 ExecStart=/usr/local/bin/ollama serve
+# llama-server writes several lines per request (17,000 in two busy hours): keep the log small
+LogRateLimitIntervalSec=60
+LogRateLimitBurst=100
 Environment=OLLAMA_HOST=127.0.0.1:11434
 # unload the model from the GPU after 5 idle minutes (frees VRAM / battery)
 Environment=OLLAMA_KEEP_ALIVE=5m

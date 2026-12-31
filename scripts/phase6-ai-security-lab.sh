@@ -43,6 +43,6 @@ flowchart LR
   Host -. no bridge .- LAN[Home LAN / Internet]
 ```
 Metasploit, Burp Community, Trivy/Syft/Grype: install from vendor when needed.
-Juice Shop: docker run --rm -p 127.0.0.1:3001:3000 bkimminich/juice-shop
+Juice Shop: podman run --rm -p 127.0.0.1:3001:3000 docker.io/bkimminich/juice-shop
 M
 log "== phase6 done =="

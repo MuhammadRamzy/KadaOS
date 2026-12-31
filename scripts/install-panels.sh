@@ -3,6 +3,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 install -Dm755 "$root/config/desktop/panel.py" ~/.local/share/myos/panel.py
+install -Dm755 "$root/config/desktop/gpu.py" ~/.local/share/myos/gpu.py
 install -Dm755 "$root/config/desktop/bin/myos-panel" ~/.local/bin/myos-panel
 install -Dm755 "$root/config/desktop/cheatsheet.py" ~/.local/share/myos/cheatsheet.py
 install -Dm755 "$root/config/desktop/fileactions.py" ~/.local/share/myos/fileactions.py
@@ -15,6 +16,7 @@ for n in 16 24 32 48 64 128 256 512; do install -Dm644 "$root/config/brand/icons
 install -Dm644 "$root/config/brand/kadaos-icon.svg" ~/.local/share/icons/hicolor/scalable/apps/kadaos.svg
 install -Dm755 "$root/config/desktop/bin/myos-pick" ~/.local/bin/myos-pick
 install -Dm755 "$root/config/desktop/job.py" ~/.local/share/myos/job.py && ln -sfn ~/.local/share/myos/job.py ~/.local/bin/job
+install -Dm755 "$root/config/desktop/alarm.py" ~/.local/share/myos/alarm.py && ln -sfn ~/.local/share/myos/alarm.py ~/.local/bin/alarm
 install -Dm755 "$root/config/desktop/disk.py" ~/.local/share/myos/disk.py && ln -sfn ~/.local/share/myos/disk.py ~/.local/bin/disk
 install -Dm755 "$root/config/desktop/security.py" ~/.local/share/myos/security.py && ln -sfn ~/.local/share/myos/security.py ~/.local/bin/security-check
 install -Dm755 "$root/config/desktop/profile.py" ~/.local/share/myos/profile.py && ln -sfn ~/.local/share/myos/profile.py ~/.local/bin/profile
@@ -38,7 +40,17 @@ install -Dm755 "$root/config/desktop/border_signals.py" ~/.local/share/myos/bord
 install -Dm644 "$root/config/systemd/myos-border-signals.service" ~/.config/systemd/user/myos-border-signals.service
 systemctl --user daemon-reload 2>/dev/null && systemctl --user enable myos-border-signals.service >/dev/null 2>&1 \
   && { systemctl --user is-active --quiet myos-border-signals.service && systemctl --user restart myos-border-signals.service || systemctl --user start myos-border-signals.service; } || true
+# backup to the external HDD: daily when plugged in (skipped until ~/.config/restic/password-backed-up exists)
+for u in myos-backup.service myos-backup.timer; do install -Dm644 "$root/config/systemd/$u" ~/.config/systemd/user/$u; done
+systemctl --user daemon-reload 2>/dev/null && systemctl --user enable --now myos-backup.timer >/dev/null 2>&1 || true
+# external HDD: safe eject, and a clear Repair offer instead of "Job failed" (udiskie reads its config at login)
+install -Dm755 "$root/config/desktop/bin/drive" ~/.local/bin/drive
+[ -e ~/.config/udiskie/config.yml ] || install -Dm644 "$root/config/udiskie/config.yml" ~/.config/udiskie/config.yml
+# health check: `healthcheck` anywhere, and a daily notification when something fails
+install -Dm755 "$root/scripts/healthcheck.sh" ~/.local/share/myos/healthcheck.sh && ln -sfn ~/.local/share/myos/healthcheck.sh ~/.local/bin/healthcheck
+for u in myos-health.service myos-health.timer; do install -Dm644 "$root/config/systemd/$u" ~/.config/systemd/user/$u; done
+systemctl --user daemon-reload 2>/dev/null && systemctl --user enable --now myos-health.timer >/dev/null 2>&1 || true
 # restart a running panel so the new code loads
 gdbus call --session --dest org.myos.Panel --object-path /org/myos/Panel --method org.gtk.Application.Activate '{}' >/dev/null 2>&1 \
-  && pkill -f "share/myos/panel.py" || true
+  && pkill -f "^[^ ]*python3 [^ ]*share/myos/panel[.]py" || true
 echo "panels installed: myos-panel wifi | bluetooth | clipboard"

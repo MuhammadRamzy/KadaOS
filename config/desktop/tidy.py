@@ -3,6 +3,7 @@
 
   tidy                 preview: what would move where (changes nothing)
   tidy --apply         do it now
+  tidy undo            put the last batch back where it was
   tidy on | off        tidy automatically once a day (the assistant's watcher runs it) / stop
   tidy rules           where the rules live and what they say
 
@@ -94,6 +95,35 @@ def apply(steps):
     return done
 
 
+def tidy_now(c):
+    """Do it and remember where everything was, so `tidy undo` can put it back."""
+    done = apply(plan(c))
+    if done: remember(done)
+    return done
+
+
+def remember(done):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps({"last": time.time(), "moved": len(done), "undo": [[str(s), str(d)] for a, s, d in done if a == "move"]}))
+
+
+def last_batch():
+    try: return json.loads(STATE.read_text())
+    except (OSError, ValueError): return {}
+
+
+def undo():
+    """Move the last batch back; (put back, left alone because the file moved on or its old place is taken)."""
+    st = last_batch(); back = left = 0
+    for s, d in st.get("undo", []):
+        try:
+            if Path(d).exists() and not Path(s).exists(): shutil.move(d, s); back += 1
+            else: left += 1
+        except OSError: left += 1
+    if st: STATE.write_text(json.dumps({**st, "undo": []}))
+    return back, left
+
+
 def summary(steps):
     moved = {}
     for a, _, d in steps:
@@ -106,12 +136,8 @@ def daily():
     """Watcher hook: once a day, if turned on. Returns the summary (empty if nothing ran)."""
     c = load()
     if not c.get("enabled"): return ""
-    try: last = json.loads(STATE.read_text()).get("last", 0)
-    except (OSError, ValueError): last = 0
-    if time.time() - last < 23 * 3600: return ""
-    done = apply(plan(c))
-    STATE.parent.mkdir(parents=True, exist_ok=True); STATE.write_text(json.dumps({"last": time.time(), "moved": len(done)}))
-    return summary(done)
+    if time.time() - last_batch().get("last", 0) < 23 * 3600: return ""
+    return summary(tidy_now(c))
 
 
 def main(argv=None):
@@ -130,10 +156,15 @@ def main(argv=None):
         s = daily()
         if s: subprocess.run(["notify-send", "-a", "Downloads", "Tidied Downloads", s], capture_output=True)
         return 0
+    if cmd == "undo":
+        back, left = undo()
+        print(f"Put {back} file(s) back in Downloads." + (f" {left} had changed since, so they stay." if left else "") if back or left else "Nothing to undo."); return 0
     steps = plan(c)
+    if cmd == "--json":
+        print(json.dumps({"files": len(steps), "summary": summary(steps), "enabled": bool(c["enabled"]), "undo": len(last_batch().get("undo", []))})); return 0
     if not steps: print("Nothing to tidy."); return 0
     if cmd == "--apply":
-        done = apply(steps); print(f"Done: {summary(done)}"); return 0
+        done = tidy_now(c); print(f"Done: {summary(done)}"); return 0
     for a, s, d in steps: print(f"  {s.name}  →  {'Trash' if a == 'trash' else d.parent.name + '/'}")
     print(f"\n{len(steps)} file(s): {summary(steps)}.  Run `tidy --apply` to do it" + ("" if c["enabled"] else ", or `tidy on` for every day") + ".")
     return 0

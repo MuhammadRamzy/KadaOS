@@ -26,19 +26,8 @@ scrollbar.overlay-indicator:not(.dragging):not(.hovering) { opacity: 0.6; }
 .widget-title { color: #f2f2f5; font-weight: 600; margin: 14px 12px 10px; }
 .widget-title > label { font-size: 18px; }
 .widget-title > button { background: #2c2c31; color: #f2f2f5; border-radius: 6px; padding: 4px 10px; border: none; }
-.widget-buttons-grid { padding: 6px; margin: 4px 6px; background: #212125; border-radius: 10px; }
-.widget-buttons-grid > flowbox > flowboxchild > button { background: #2c2c31; color: #f2f2f5; border-radius: 7px; min-height: 42px; padding: 0 14px; font-size: 14px; border: none; }
-.widget-buttons-grid > flowbox > flowboxchild > button label { font-size: 14px; }
-.widget-buttons-grid > flowbox > flowboxchild > button.toggle:checked { background: #5b9cff; color: #0e0e10; }
-.widget-buttons-grid > flowbox > flowboxchild > button:hover { background: #38383e; }
-.widget-buttons-grid > flowbox > flowboxchild > button.toggle:checked:hover { background: #86b6ff; color: #0e0e10; }
 .control-center button:focus, .notification-action:focus, .notification-default-action:focus { outline: 2px solid #5b9cff; outline-offset: -2px; }
 .close-button:hover { background: #ff6b62; color: #0e0e10; }
-.widget-volume, .widget-backlight { background: #212125; border-radius: 8px; margin: 4px 6px; padding: 6px 10px; }
-trough { background: #2c2c31; border-radius: 99px; min-height: 6px; }
-highlight { background: #5b9cff; border-radius: 99px; }
-slider { background: #86b6ff; border-radius: 99px; min-width: 14px; min-height: 14px; box-shadow: none; }
-.widget-mpris-player { background: #212125; border-radius: 8px; margin: 4px 6px; padding: 8px; }
 .widget-dnd { margin: 6px 12px; color: #c4c4ca; }
 .widget-dnd > switch { background: #2c2c31; border-radius: 99px; }
 .widget-dnd > switch:checked { background: #5b9cff; }

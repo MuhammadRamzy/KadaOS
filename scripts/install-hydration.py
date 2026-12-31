@@ -60,18 +60,6 @@ def integrate(remove=False):
         if new != text:
             backup(hypr)
             hypr.write_text(new)
-    config = HOME / ".config/swaync/config.json"
-    if config.exists():
-        data = json.loads(config.read_text())
-        actions = data["widget-config"]["buttons-grid"]["actions"]
-        actions[:] = [a for a in actions if "myos-hydration" not in a.get("command", "")]
-        if not remove:
-            actions.insert(max(0, len(actions) - 2), dict(label="\U000F058C   Hydration",
-                command="sh -c 'swaync-client -cp; sleep 0.3; ~/.local/bin/myos-hydration panel'"))
-        new = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-        if new != config.read_text():
-            backup(config)
-            config.write_text(new)
 
 
 def main():
@@ -128,7 +116,6 @@ def main():
     if remove:
         command("systemctl", "--user", "daemon-reload")
     subprocess.run(["update-desktop-database", str(HOME / ".local/share/applications")], check=False)
-    subprocess.run(["swaync-client", "--reload-config"], check=False)
     with (ROOT / "setup.log").open("a") as stream:
         stream.write(f"{datetime.now().isoformat()} hydration {'uninstalled' if remove else 'installed'}; backups {BACKUP}\n")
 

@@ -11,6 +11,38 @@ class Secretary(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "ok", r.stderr)
 
 
+class Memory(unittest.TestCase):
+    """The laptop froze on 2026-12-30 with 10 % free and swap 94 % full, without one warning."""
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("sa3", ROOT / "config/ai/system-adapt.py")
+        self.m = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.m)
+
+    def short(self, free, swap_used, stall=0.0):
+        return self.m.memory_short(f"MemTotal: 1000 kB\nMemAvailable: {free * 10} kB\nSwapTotal: 1000 kB\nSwapFree: {1000 - swap_used * 10} kB\n",
+                                   f"some avg10={stall} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1")
+
+    def test_warns_in_time(self):
+        self.assertTrue(self.short(10, 94)); self.assertTrue(self.short(18, 80)); self.assertTrue(self.short(22, 30, 35.0))
+        self.assertFalse(self.short(45, 90), "swap in use alone is fine"); self.assertFalse(self.short(15, 20)); self.assertFalse(self.short(60, 0, 40.0))
+        self.m.memory_short(Path("/proc/meminfo").read_text(), Path("/proc/pressure/memory").read_text())      # the real files parse
+
+    def test_names_a_terminal_a_job_and_an_app_started_from_a_terminal(self):
+        n = self.m.scope_name
+        self.assertEqual(n("ptyxis-spawn-1.scope", "/home/me/work/api", "zsh\0"), "the terminal in api"); self.assertEqual(n("job-1.service", "/", "x"), "the job in /")
+        self.assertEqual(n("ptyxis-spawn-1.scope", "/proc/12/fdinfo", "/usr/share/code/code --type=renderer"), "code (from a terminal)")
+
+    def test_names_the_biggest_app(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            for unit, anon, swap in (("app-com.google.Chrome-86.scope", 5, 9), ("app-code-7.scope", 10, 1), ("ollama-local.service", 99, 0)):
+                d = t / "app.slice" / unit; d.mkdir(parents=True)
+                (d / "memory.stat").write_text(f"anon {anon}\nfile 500\n"); (d / "memory.swap.current").write_text(f"{swap}\n"); (d / "cgroup.procs").write_text("")
+            self.assertEqual(self.m.biggest_app(t), ("app-com.google.Chrome-86.scope", "Chrome", 14))
+            self.assertEqual([a[2] for a in self.m.biggest_apps(t)], [14, 11])
+            self.assertIsNone(self.m.biggest_app(t / "none"))
+
+
 class QuietMode(unittest.TestCase):
     def setUp(self):
         spec = importlib.util.spec_from_file_location("sa", ROOT / "config/ai/system-adapt.py")

@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up to the external HDD once a day, whenever it is plugged in
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

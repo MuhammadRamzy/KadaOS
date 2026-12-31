@@ -32,8 +32,10 @@ SOURCES = [("whatsapp", "WhatsApp"), ("teams", "Teams"), ("telegram", "Telegram"
            ("calendar", "Calendar"), ("github", "GitHub"), ("linkedin", "LinkedIn")]
 PEOPLE = {"WhatsApp", "Teams", "Telegram", "Signal", "Slack", "Discord", "Messenger", "Gmail", "Zoho Mail", "Outlook", "Mail", "Element", "LinkedIn"}
 NEEDS_RE = re.compile(r"\b(approve|approval|permission|password|passcode|verif(y|ication)|otp|one[- ]time|code is|2fa|confirm|"
-                      r"invited you|invitation|is calling|incoming call|missed call|mentioned you|asked you|needs you|waiting for you|"
+                      r"invited you|invitation|is calling|incoming call|missed (?:voice |video )?call|mentioned you|asked you|needs you|waiting for you|"
                       r"review requested|requested your review|deadline|due (today|tomorrow|in))\b", re.I)
+RINGING_RE = re.compile(r"\bincoming (?:\w+ )?call|is calling\b", re.I)          # over after 2 minutes
+CODE_RE = re.compile(r"\b(otp|passcode|one[- ]time|code is|verification code|2fa)\b", re.I)   # codes expire: 15 minutes
 SYSTEM_APPS = re.compile(r"^(myos|notify-send|networkmanager|blueman|udiskie|swayosd|power|upower|gnome-|xdg-desktop-portal|systemd)", re.I)
 
 
@@ -88,14 +90,39 @@ def mark_seen(now=None):
     STATE_DIR.mkdir(parents=True, exist_ok=True); SEEN.write_text(str(now or time.time()))
 
 
+READ = lambda: STATE_DIR / "inbox-read.json"      # {source: when you last looked at that app}
+
+
+def read_at():
+    try: return json.loads(READ().read_text())
+    except (OSError, ValueError): return {}
+
+
+def app_opened(title, now=None):
+    """You're looking at a window with this title: that app's messages are read. Returns True when that cleared something."""
+    src = source("", title)
+    if src not in PEOPLE: return False
+    now, r = now or time.time(), read_at()
+    if not any(n["source"] == src for n in notifications(max(seen_at(), r.get(src, 0)))): return False
+    r[src] = now; STATE_DIR.mkdir(parents=True, exist_ok=True); READ().write_text(json.dumps(r))
+    return True
+
+
+def over(n, now):
+    """A call that stopped ringing or a code that expired no longer needs you."""
+    text, age = f"{n['summary']} {n['body']}", now - n["t"]
+    return bool(age > 120 and RINGING_RE.search(text) or age > 900 and CODE_RE.search(text))
+
+
 def agents():
     try: return json.loads(AGENTS.read_text())
     except (OSError, ValueError): return {}
 
 
-def inbox(now=None):
-    """What needs you, grouped: needs, done, messages, warnings. Each item is a dict with title, detail, and maybe address/ws."""
-    now = now or time.time(); since = max(seen_at(), now - WINDOW)
+def inbox(now=None, since=None):
+    """What needs you, grouped: needs, done, messages, warnings. Each item is a dict with title, detail, and maybe address/ws.
+    One entry per conversation, not per notification. since: what counts as new (default: when you last opened the inbox)."""
+    now = now or time.time(); since = max(seen_at() if since is None else since, now - WINDOW); read, talks = read_at(), {}
     box = {"needs": [], "done": [], "messages": [], "warnings": []}
     for key, e in sorted(agents().items(), key=lambda kv: -kv[1].get("since", 0)):
         if e.get("state") not in ("needs", "done"): continue
@@ -103,15 +130,21 @@ def inbox(now=None):
         box[e["state"]].append({"kind": "agent", "key": key, "title": f"{name} · {e.get('proj', '')}", "detail": e.get("summary", ""),
                                 "ws": e.get("ws"), "address": e.get("address"), "t": e.get("since", now)})
     for n in reversed(notifications(since)):
+        if n["t"] <= read.get(n["source"], 0) or over(n, now): continue
         summ, src = n["summary"], n["source"]
         title = summ if src.lower() in summ.lower() else (f"{src} · {summ}" if summ else src)   # no "GitHub · GitHub"
         detail = re.sub(r"^\S+\.(com|org|net|io|app|in)\S*\s+", "", n["body"])   # browsers prefix the site
         item = {"kind": "notification", "title": title, "detail": detail, "t": n["t"]}
-        if n["kind"] == "needs": box["needs"].append(item)
-        elif n["kind"] == "people": box["messages"].append(item)
+        section = {"needs": "needs", "people": "messages"}.get(n["kind"])
+        if not section: continue
+        if (section, title) in talks: talks[section, title]["more"] += 1; continue      # newest first: keep that one
+        talks[section, title] = item; item["more"] = 0; box[section].append(item)
+    for item in talks.values():
+        if item["more"]: item["detail"] = f"{item['more'] + 1} new · {item['detail']}"
     try: alerts = json.loads(ALERTS.read_text())
     except (OSError, ValueError): alerts = []
-    box["warnings"] = [{"kind": "alert", "title": a.get("title", ""), "detail": a.get("body", ""), "t": a.get("t", now)}
+    alerts = list({a.get("title", ""): a for a in alerts}.values())      # the newest of each
+    box["warnings"] = [{"kind": "alert", "title": a.get("title", ""), "detail": a.get("body", ""), "t": a.get("t", now), "about": a.get("key", "")}
                        for a in alerts if now - a.get("t", 0) < 6 * 3600][-5:][::-1]
     return box
 
@@ -147,7 +180,8 @@ def away_digest(locked_at, now=None):
     return digest(notifications(locked_at), round((now - locked_at) / 60), "away")
 
 
-def clear():
+def clear(needs=True):
+    """Everything read. needs=False (you opened the inbox): agents still waiting for an answer stay."""
     mark_seen()
     try:
         import fcntl
@@ -155,7 +189,7 @@ def clear():
             fcntl.flock(lk, fcntl.LOCK_EX)
             d = agents()
             for e in d.values():
-                if e.get("state") in ("needs", "done"): e["state"] = "seen"
+                if e.get("state") == "done" or needs and e.get("state") == "needs": e["state"] = "seen"
             tmp = str(AGENTS) + ".tmp"; Path(tmp).write_text(json.dumps(d)); os.replace(tmp, AGENTS)
     except OSError: pass
 
@@ -191,7 +225,16 @@ def _test():
         assert away_digest(now - 300, now) is None, "a 5-minute break: no summary"
         a = away_digest(now - 3600, now)
         assert a and a[0] == "While you were away (60 min): 3 notifications" and "WhatsApp" in a[1], a
+        clear(needs=False); assert bar(now + 2)["text"].endswith(" 1"), "opening the inbox clears all but the waiting agent"
         clear(); assert bar(now + 2)["class"] == "none"
+        mark_seen(now + 2)
+        for i in range(3): record("Google Chrome", "Mom", f"web.whatsapp.com hi {i}", now=now + 10 + i)
+        record("Google Chrome", "Mom", "web.whatsapp.com Incoming voice call", 2, now=now + 14)
+        b = inbox(now + 20); assert len(b["messages"]) == 1 and b["messages"][0]["detail"] == "3 new · hi 2" and len(b["needs"]) == 1, b
+        assert not inbox(now + 200)["needs"], "a call that stopped ringing"
+        assert classify("Google Chrome", "Mom", "web.whatsapp.com Missed voice call") == "needs"
+        assert not app_opened("News - Google Chrome", now + 210) and app_opened("(3) WhatsApp - Google Chrome", now + 210)
+        assert bar(now + 220)["class"] == "none", "read in the app itself"
     print("ok")
 
 

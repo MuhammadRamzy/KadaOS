@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """KadaOS Quick Settings — native live panels: Wi-Fi, Bluetooth, Clipboard history.
 
-  panel.py wifi | bluetooth | clipboard | calendar | inbox | remote | phone | storage | security | battery | projects | services | tasks   open that page (again = close; another page = switch)
+  panel.py control | sound | system | assistant | wifi | bluetooth | clipboard | calendar | inbox | remote | phone | storage | security | battery | projects | services | tasks   open that page (again = close; another page = switch)
 
 One resident GTK4/libadwaita process: the first open takes ~1 s, later opens are instant. Pages listen to
 NetworkManager / BlueZ / the clipboard database, so they update live while open. Closes on Esc or focus loss.
 """
-import json, os, shlex, subprocess, sys, threading, time
+import json, os, re, shlex, subprocess, sys, threading, time
 from pathlib import Path
 
 import gi
@@ -30,10 +30,11 @@ def ap_enterprise(wpa, rsn):
     return bool((wpa | rsn) & 0x200)                   # NM_802_11_AP_SEC_KEY_MGMT_802_1X
 
 def best_networks(aps):
-    """aps: dicts(ssid, strength, ...). One row per SSID (strongest), hidden SSIDs dropped, strongest first."""
+    """aps: dicts(ssid, strength, ...). One row per SSID (the access point in use, else the strongest), hidden SSIDs dropped, strongest first."""
     best = {}
     for a in aps:
-        if a["ssid"] and (a["ssid"] not in best or a["strength"] > best[a["ssid"]]["strength"]): best[a["ssid"]] = a
+        rank = lambda x: (bool(x.get("active")), x["strength"])
+        if a["ssid"] and (a["ssid"] not in best or rank(a) > rank(best[a["ssid"]])): best[a["ssid"]] = a
     return sorted(best.values(), key=lambda a: (not a.get("active"), -a["strength"], a["ssid"].lower()))
 
 def parse_cliphist(lines):
@@ -91,6 +92,25 @@ calendar.highlight, calendar:backdrop.highlight { color: @accent_color; font-wei
 .sec-headline { font-size: 13pt; font-weight: 700; }
 .bat-big { font-size: 26pt; }
 .bat-chart { margin: 0 6px; }
+calendar, calendar > header, calendar > grid { background: none; border: none; }
+.big-now { font-size: 22pt; font-weight: 800; font-feature-settings: "tnum"; }
+progressbar.meter trough, progressbar.meter progress { min-height: 6px; border-radius: 99px; }
+progressbar.meter.high progress { background: @warning_color; }
+.cc-tile { background: alpha(@view_fg_color, .07); border-radius: 14px; }
+.cc-tile button { background: none; box-shadow: none; border-radius: 14px; padding: 8px 10px; min-height: 40px; }
+.cc-tile button:hover { background: alpha(@view_fg_color, .07); }
+.cc-tile button.cc-more { padding: 0 8px; min-width: 16px; }
+.cc-dot { min-width: 32px; min-height: 32px; border-radius: 99px; background: alpha(@view_fg_color, .12); }
+.cc-tile .on .cc-dot { background: @accent_bg_color; color: @accent_fg_color; }
+.cc-tile .alert .cc-dot { background: @warning_color; color: #0e0e10; }
+.cc-name { font-size: 10.5pt; font-weight: 600; }
+.cc-sub { font-size: 9pt; opacity: .7; }
+.cc-card { background: alpha(@view_fg_color, .07); border-radius: 14px; padding: 6px 10px; }
+.cc-power button:checked { background: @accent_bg_color; color: @accent_fg_color; }
+.cc-pct { font-size: 9.5pt; font-feature-settings: "tnum"; }
+.cc-short { padding: 8px 2px; border-radius: 12px; }
+.cc-short label { font-size: 9pt; font-weight: 500; }
+.cc-vital { font-size: 11.5pt; font-weight: 700; font-feature-settings: "tnum"; }
 progressbar.disk-bar trough, progressbar.disk-bar progress { min-height: 8px; border-radius: 99px; }
 progressbar.disk-bar.warn progress { background: @warning_color; }
 progressbar.disk-bar.crit progress { background: @error_color; }
@@ -117,10 +137,13 @@ def status(icon, title, desc=""):
     return Adw.StatusPage(icon_name=icon, title=title, description=desc, vexpand=True, css_classes=["compact"])
 
 # ───────────────────────── Wi-Fi (NetworkManager, live) ─────────────────────────
+def trust_bin():
+    return str(HOME / ".local/bin/trust") if (HOME / ".local/bin/trust").exists() else None     # not `which`: p11-kit also ships a /usr/bin/trust
+
 class WifiPage(Gtk.Box):
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self.win, self.client, self.dev, self.pending = win, None, None, None
+        self.win, self.client, self.dev, self.pending, self.trust = win, None, None, None, ""
         self.switch = Gtk.Switch(valign=Gtk.Align.CENTER, tooltip_text="Wi-Fi on/off")
         self.switch.update_property([Gtk.AccessibleProperty.LABEL], ["Wi-Fi"])
         self.spinner = Adw.Spinner(visible=False, tooltip_text="Scanning")
@@ -155,7 +178,7 @@ class WifiPage(Gtk.Box):
                 self.dev.connect(sig, lambda *a: self.refresh_soon())
         self.refresh(); self.scan()
 
-    def on_show(self): self.scan(); self.refresh()
+    def on_show(self): self._load_trust(); self.scan(); self.refresh()
 
     def scan(self):
         if self.dev and self.client and self.client.wireless_get_enabled():
@@ -185,8 +208,9 @@ class WifiPage(Gtk.Box):
                         "secured": ap_secured(int(ap.get_flags()), int(ap.get_wpa_flags()), int(ap.get_rsn_flags())),
                         "enterprise": ap_enterprise(int(ap.get_wpa_flags()), int(ap.get_rsn_flags()))})
         nets = best_networks(aps)
-        self.stack.remove(self.stack.get_child_by_name("list")); self.group = Adw.PreferencesGroup()
-        self.stack.add_named(scroller(self.group), "list")
+        self.stack.remove(self.stack.get_child_by_name("list")); lists = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.stack.add_named(scroller(lists), "list")
+        now, saved, other = Adw.PreferencesGroup(), Adw.PreferencesGroup(title="Saved"), Adw.PreferencesGroup(title="Other networks")
         state = self.dev.get_state()
         for n in nets:
             row = Adw.ActionRow(title=GLib.markup_escape_text(n["ssid"]), activatable=True)
@@ -194,17 +218,50 @@ class WifiPage(Gtk.Box):
             sub = []
             if n["active"]: sub.append("Connected" if state == NM.DeviceState.ACTIVATED else "Connecting…")
             elif n["ssid"] == self.pending: sub.append("Connecting…")
-            elif n["ssid"] in known: sub.append("Saved")
             if n["enterprise"]: sub.append("Enterprise")
             row.set_subtitle(" · ".join(sub))
             if n["secured"]: row.add_suffix(Gtk.Image(icon_name="system-lock-screen-symbolic", tooltip_text="Secured", css_classes=["dim-label"]))
             if n["active"]:
                 b = Gtk.Button(label="Disconnect", valign=Gtk.Align.CENTER, css_classes=["flat"])
                 b.connect("clicked", lambda *_: self.dev.disconnect_async(None, None)); row.add_suffix(b)
+                if state == NM.DeviceState.ACTIVATED: row.set_subtitle(" · ".join(["Connected", *sub[1:], *self._link(n)])); row.set_subtitle_lines(2)
             else:
                 row.connect("activated", lambda _r, n=n: self.connect_to(n, known.get(n["ssid"])))
-            self.group.add(row)
+            if not n["active"] and n["ssid"] in known:
+                f = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=f"Forget {n['ssid']}", valign=Gtk.Align.CENTER, css_classes=["flat", "circular"])
+                f.connect("clicked", lambda _b, n=n: self.forget(n["ssid"], known[n["ssid"]])); row.add_suffix(f)
+            g = now if n["active"] else saved if n["ssid"] in known else other
+            g.add(row); g.used = True
+        if hasattr(now, "used") and trust_bin():
+            t = Adw.ActionRow(title="How much to trust this network", subtitle=self.trust or "Home, Work or Public", activatable=True)
+            t.add_prefix(Gtk.Image(icon_name="security-high-symbolic")); t.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            t.connect("activated", lambda *_: (self.win.hide_panel(), subprocess.Popen([trust_bin(), "menu"], start_new_session=True))); now.add(t)
+        for g in (now, saved, other):
+            if hasattr(g, "used"): lists.append(g)
         self.stack.set_visible_child_name("list" if nets else "empty")
+
+    def _link(self, n):
+        """IP address, band, speed and signal of the network you're on."""
+        ip = self.dev.get_ip4_config(); a = ip.get_addresses() if ip else []
+        ghz, mbit = n["ap"].get_frequency() / 1000, self.dev.get_bitrate() // 1000
+        return [x for x in (a[0].get_address() if a else "", f"{'2.4' if ghz < 3 else '5' if ghz < 5.9 else '6'} GHz", f"{mbit} Mb/s" if mbit else "", f"signal {n['strength']}%") if x]
+
+    def forget(self, ssid, conn):
+        d = Adw.AlertDialog(heading=f"Forget “{ssid}”?", body="You'll need its password to connect again.")
+        d.add_response("cancel", "Keep"); d.add_response("ok", "Forget"); d.set_response_appearance("ok", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.set_default_response("cancel"); d.set_close_response("cancel")
+        def gone(c, r):
+            try: c.delete_finish(r)
+            except GLib.Error as e: self.win.toast(f"Couldn't forget {ssid}: {e.message}")
+            self.refresh_soon()
+        d.connect("response", lambda _d, r: r == "ok" and conn.delete_async(None, gone)); self.win.ask(d)
+
+    def _load_trust(self):
+        def work():
+            try: c = json.loads(subprocess.run([trust_bin(), "--json"], capture_output=True, text=True, timeout=5).stdout or "null") or {}
+            except (OSError, ValueError, subprocess.TimeoutExpired): c = {}
+            GLib.idle_add(lambda: (setattr(self, "trust", (c.get("level") or "").title() or "Not set: Home, Work or Public"), self.refresh_soon(), False)[2])
+        if trust_bin(): threading.Thread(target=work, daemon=True).start()
 
     def connect_to(self, n, conn):
         self.pending = n["ssid"]; self.refresh()
@@ -226,7 +283,7 @@ class WifiPage(Gtk.Box):
             c = NM.SimpleConnection.new(); sec = NM.SettingWirelessSecurity.new()
             sec.set_property("key-mgmt", "wpa-psk"); sec.set_property("psk", e.get_text()); c.add_setting(sec)
             self.client.add_and_activate_connection_async(c, self.dev, n["ap"].get_path(), None, done)
-        d.connect("response", resp); d.present(self.win); GLib.idle_add(e.grab_focus)
+        d.connect("response", resp); self.win.ask(d); GLib.idle_add(e.grab_focus)
 
     def _activated(self, finish, res, ssid):
         try: finish(res)
@@ -300,6 +357,18 @@ class BluetoothPage(Gtk.Box):
         self.client.connect_service(d.props.path, not d.props.connected, None, done)
 
 # ───────────────────────── Clipboard history (cliphist, live) ─────────────────────────
+def clip_kind(text, img):
+    return "Images" if img else "Links" if re.fullmatch(r"https?://\S+", text.strip()) else "Text"
+
+def load_pins():
+    try: return [p for p in json.loads(PINS.read_text()) if isinstance(p, str)]
+    except (OSError, ValueError): return []
+
+def save_pins(pins):
+    """Private file (0600): pins are clipboard text."""
+    PINS.parent.mkdir(parents=True, exist_ok=True); tmp = PINS.with_suffix(".tmp"); tmp.touch(0o600); tmp.chmod(0o600)
+    tmp.write_text(json.dumps(list(dict.fromkeys(pins))[:50], ensure_ascii=False)); os.replace(tmp, PINS)
+
 class ClipboardPage(Gtk.Box):
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
@@ -308,10 +377,15 @@ class ClipboardPage(Gtk.Box):
         clear.connect("clicked", self.clear_all)
         self.append(header("Clipboard", clear))
         self.search = Gtk.SearchEntry(placeholder_text="Search clipboard", margin_start=12, margin_end=12, margin_bottom=6)
-        self.search.connect("search-changed", lambda *_: self.refresh())
+        self._items = []; self.search.connect("search-changed", lambda *_: self.fill())
         self.search.connect("activate", lambda *_: self.activate_first())
         self.search.connect("stop-search", lambda *_: win.hide_panel())
         self.append(self.search)
+        kinds = Gtk.Box(css_classes=["linked"], homogeneous=True, margin_start=12, margin_end=12, margin_bottom=6); self.append(kinds); self.kind, first = "All", None
+        for k in ("All", "Text", "Links", "Images"):
+            b = Gtk.ToggleButton(label=k, active=k == "All", group=first); first = first or b; kinds.append(b)
+            b.connect("toggled", lambda b, k=k: b.get_active() and (setattr(self, "kind", k), self.fill()))
+        self.all_btn = first
         self.list = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.BROWSE)
         self.list.connect("row-activated", lambda _l, r: self.paste(r))
         self.empty = status("edit-paste-symbolic", "Nothing copied yet", "Things you copy appear here.")
@@ -330,7 +404,7 @@ class ClipboardPage(Gtk.Box):
     def refresh_soon(self):
         if not self._timer: self._timer = GLib.timeout_add(300, lambda: (setattr(self, "_timer", 0), self.refresh())[1] or False)
 
-    def on_show(self): self.search.set_text(""); self.refresh(); self.search.grab_focus()
+    def on_show(self): self.search.set_text(""); self.all_btn.set_active(True); self.refresh(); self.search.grab_focus()
 
     def entries(self):
         # cliphist cuts previews mid-character, so decode leniently (strict decoding hid the whole history)
@@ -339,11 +413,16 @@ class ClipboardPage(Gtk.Box):
         return parse_cliphist(out.splitlines()[:300])
 
     def refresh(self):
+        in_background(self.win, None, self.entries, lambda es: (setattr(self, "_items", es or []), self.fill()))
+
+    def fill(self):
         q = self.search.get_text().lower().strip()
         while (r := self.list.get_row_at_index(0)): self.list.remove(r)
-        items = [e for e in self.entries() if not q or (not e[2] and q in e[1].lower())]
+        pins = load_pins(); short = {p.strip()[:90] for p in pins}
+        items = [(None, p, False) for p in pins] + [e for e in self._items if e[1].strip()[:90] not in short]
+        items = [e for e in items if self.kind in ("All", clip_kind(e[1], e[2])) and (not q or (not e[2] and q in e[1].lower()))]
         for cid, prev, img in items[:150]:
-            row = Gtk.ListBoxRow(); row.cid = cid
+            row = Gtk.ListBoxRow(); row.cid, row.text = cid, prev if cid is None else None
             box = Gtk.Box(spacing=10, margin_top=8, margin_bottom=8, margin_start=10, margin_end=6)
             if img:
                 pic = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, css_classes=["clip-thumb"], can_shrink=True)
@@ -353,6 +432,11 @@ class ClipboardPage(Gtk.Box):
                 lbl = Gtk.Label(label=prev.strip()[:400], xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, lines=3,
                                 ellipsize=Pango.EllipsizeMode.END, hexpand=True, css_classes=["clip-text"])
                 box.append(lbl)
+            def small(icon, tip, fn):
+                b = Gtk.Button(icon_name=icon, css_classes=["flat", "circular"], valign=Gtk.Align.START, tooltip_text=tip); b.connect("clicked", fn); box.append(b)
+            if clip_kind(prev, img) == "Links": small("web-browser-symbolic", "Open the link", lambda _b, row=row: self.open_link(row))
+            if not img and cid is not None: small("view-pin-symbolic", "Keep it on top, even after clearing", lambda _b, row=row: self.pin(row))
+            if cid is None: box.prepend(Gtk.Image(icon_name="view-pin-symbolic", css_classes=["accent"], valign=Gtk.Align.START, margin_top=8))
             rm = Gtk.Button(icon_name="window-close-symbolic", css_classes=["flat", "circular"], valign=Gtk.Align.START, tooltip_text="Remove")
             rm.connect("clicked", lambda _b, row=row: self.remove(row)); box.append(rm)
             row.set_child(box); self.list.append(row)
@@ -386,11 +470,35 @@ class ClipboardPage(Gtk.Box):
     def _line(self, cid):
         return next((f"{c}\t{p}" for c, p, _ in self.entries() if c == cid), None)
 
-    def paste(self, row):
+    def _data(self, row):
+        """The full content (the list only has the first 100 characters); None if it's gone."""
+        if row.cid is None: return row.text.encode()
         line = self._line(row.cid)
-        if not line: self.refresh(); return
-        data = subprocess.run(["cliphist", "decode"], input=line.encode(), capture_output=True).stdout
-        subprocess.run(["wl-copy"], input=data)
+        return subprocess.run(["cliphist", "decode"], input=line.encode(), capture_output=True, timeout=10).stdout if line else None
+
+    def pin(self, row):
+        def done(data):
+            if data: save_pins([data.decode("utf-8", "replace"), *load_pins()])
+            self.refresh()
+        in_background(self.win, ("pin", row.cid), lambda: self._data(row), done)
+
+    def open_link(self, row):
+        self.win.hide_panel()
+        in_background(self.win, None, lambda: (self._data(row) or b"").decode("utf-8", "replace").strip(), self._open_url)
+
+    def _open_url(self, url):
+        if url and clip_kind(url, False) == "Links": subprocess.Popen(["xdg-open", url], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def paste(self, row):
+        def work():
+            data = self._data(row)
+            if data is not None: subprocess.run(["wl-copy"], input=data, timeout=5)
+            return data is not None
+        in_background(self.win, "paste", work, self._pasted)
+
+    def _pasted(self, ok):
+        if not ok: self.win.toast("Couldn't paste that item"); self.refresh(); return
+        if not self.win.is_visible(): return                  # you closed the panel meanwhile: don't type into another window
         self.win.hide_panel()
         # focus returns to the previous window, then paste there (like Win+V)
         GLib.timeout_add(180, lambda: subprocess.Popen(["wtype", "-M", "ctrl", "v", "-m", "ctrl"]) and False)
@@ -400,16 +508,17 @@ class ClipboardPage(Gtk.Box):
         if r: self.paste(r)
 
     def remove(self, row):
-        line = self._line(row.cid)
-        if line: subprocess.run(["cliphist", "delete"], input=line.encode())
-        self.refresh()
+        if row.cid is None: save_pins([p for p in load_pins() if p != row.text]); self.refresh(); return
+        def work():
+            if (line := self._line(row.cid)): subprocess.run(["cliphist", "delete"], input=line.encode(), timeout=10)
+        self.list.remove(row); in_background(self.win, None, work, lambda _r: self.refresh())
 
     def clear_all(self, *_):
-        d = Adw.AlertDialog(heading="Clear clipboard history?", body="All saved clipboard items will be deleted.")
+        d = Adw.AlertDialog(heading="Clear clipboard history?", body="All saved clipboard items will be deleted. Pinned ones stay.")
         d.add_response("cancel", "Cancel"); d.add_response("clear", "Clear")
         d.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE)
-        d.connect("response", lambda _d, r: r == "clear" and (subprocess.run(["cliphist", "wipe"]), self.refresh()))
-        d.present(self.win)
+        d.connect("response", lambda _d, r: r == "clear" and in_background(self.win, "wipe", lambda: subprocess.run(["cliphist", "wipe"], timeout=30), lambda _r: self.refresh()))
+        self.win.ask(d)
 
     def on_key(self, _c, keyval, _code, state):
         if keyval == Gdk.KEY_Delete and (r := self.list.get_selected_row()): self.remove(r); return True
@@ -480,6 +589,8 @@ class CalendarPage(Gtk.Box):
         self.events_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_start=12, margin_end=12)
         esw = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER); esw.set_child(self.events_box)
         self.append(esw)
+        self.timers = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=12, margin_end=12, margin_top=6)
+        if (HOME / ".local/bin/alarm").exists(): self.append(self.timers); self._build_timers()
         today = Gtk.Button(label="Today", css_classes=["flat"], margin_bottom=12, margin_top=4, halign=Gtk.Align.CENTER)
         today.connect("clicked", lambda *_: self._today()); self.append(today)
         self._events = []; self._loaded_at = 0
@@ -487,7 +598,7 @@ class CalendarPage(Gtk.Box):
         GLib.timeout_add_seconds(30, self._tick)
 
     def on_show(self):
-        self._today(); self._tick()
+        self._today(); self._tick(); self._load_timers()
         if time.time() - self._loaded_at > 60:   # cache for a minute
             threading.Thread(target=self._load_events, daemon=True).start()
         else:
@@ -515,7 +626,7 @@ class CalendarPage(Gtk.Box):
                     self.cal.mark_day(d.day)
         except Exception:
             pass
-        self.up_title.set_visible(bool(self._events))
+        self.up_title.set_visible(True); self.up_title.set_text("Upcoming" if self._events else "Nothing coming up in the next two weeks")
         today = datetime.date.today()
         for ts, summ, cal, allday in self._events[:12]:
             d = datetime.datetime.fromtimestamp(ts)
@@ -530,6 +641,41 @@ class CalendarPage(Gtk.Box):
             row.append(t)
             self.events_box.append(row)
 
+    def _build_timers(self):
+        self.timers.append(Gtk.Label(label="Timers and alarms", xalign=0, css_classes=["cal-up"], margin_start=8))
+        self.set_ = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE, visible=False); self.timers.append(self.set_)
+        row = Gtk.Box(spacing=6); self.timers.append(row)
+        e = Gtk.Entry(placeholder_text="wake me at 7 · tea in 4 min", hexpand=True)
+        e.connect("activate", lambda *_: e.get_text().strip() and (self._alarm(e.get_text().strip()), e.set_text(""))); row.append(e)
+        for m in (5, 25):
+            b = Gtk.Button(label=f"{m} min", tooltip_text=f"Start a {m} minute timer"); b.connect("clicked", lambda _b, m=m: self._alarm(f"timer {m} min")); row.append(b)
+
+    def _alarm(self, *args):
+        def work():
+            msg = run_tool([str(HOME / ".local/bin/alarm"), *args], 20)
+            GLib.idle_add(lambda: (self.win.toast(msg), self._load_timers(), False)[2])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _load_timers(self):
+        if not self.timers.get_parent(): return
+        def work():
+            try: es = json.loads(subprocess.run([str(HOME / ".local/bin/alarm"), "ls", "--json"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL).stdout or "[]")
+            except (OSError, ValueError, subprocess.TimeoutExpired): es = []
+            GLib.idle_add(self._show_timers, es)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_timers(self, es):
+        clear(self.set_); self.set_.set_visible(bool(es))
+        for e in es[:4]:
+            mins = max(0, (e["at"] - time.time()) / 60)
+            left = f"in {mins:.0f} min" if mins < 90 else f"in {mins / 60:.0f} h" if mins < 48 * 60 else f"in {mins / 1440:.0f} days"
+            row = Adw.ActionRow(title=GLib.markup_escape_text(e.get("label") or e["kind"].title()),
+                                subtitle=time.strftime("%a %-I:%M %p", time.localtime(e["at"])) + f" · {left}" + (" · repeats" if e.get("repeat") else ""))
+            row.add_prefix(Gtk.Image(icon_name="alarm-symbolic"))
+            b = Gtk.Button(icon_name="window-close-symbolic", css_classes=["flat", "circular"], valign=Gtk.Align.CENTER, tooltip_text="Cancel it")
+            b.connect("clicked", lambda _b, i=e["id"]: self._alarm("cancel", i)); row.add_suffix(b); self.set_.append(row)
+        return False
+
     def _today(self):
         import datetime
         n = datetime.date.today()
@@ -540,6 +686,7 @@ class CalendarPage(Gtk.Box):
         now = datetime.datetime.now()
         self.big.set_text(now.strftime("%-I:%M %p"))
         self.date.set_text(now.strftime("%A, %-d %B %Y"))
+        if self.win.is_visible() and self.win.page == "calendar": self._load_timers()
         return True
 
 
@@ -556,6 +703,8 @@ def ago(t, now=None):
     m = int(((now or time.time()) - t) // 60)
     return "now" if m < 1 else (f"{m} min ago" if m < 60 else (f"{m // 60} h ago" if m < 24 * 60 else time.strftime("%a %-d %b", time.localtime(t))))
 
+ALERT_PAGES = {"disk": "storage", "battery": "battery", "cpu-hot": "system", "gpu-hot": "system", "phone-link": "phone", "job:": "remote"}
+
 class InboxPage(Gtk.Box):
     """Everything that needs you in one place: agents waiting or finished, important messages, what's next, warnings."""
     SECTIONS = (("needs", "Needs you", "dialog-question-symbolic"), ("done", "Finished", "emblem-ok-symbolic"),
@@ -564,22 +713,23 @@ class InboxPage(Gtk.Box):
 
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self.win, self.sec, self._events, self._loaded_at = win, _secretary(), [], 0
+        self.win, self.sec, self._events, self._loaded_at, self._box = win, _secretary(), [], 0, None
         self.subtitle = Gtk.Label(xalign=0, css_classes=["dim-label"], margin_start=18, margin_bottom=4)
         self.append(header("What needs you")); self.append(self.subtitle)
         self.stack = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12); self.stack.add_named(scroller(self.list), "list")
-        self.stack.add_named(status("emblem-ok-symbolic", "All clear", "Nothing needs you right now."), "empty")
+        self.stack.add_named(status("object-select-symbolic", "All clear", "Nothing needs you right now."), "empty")
         self.append(self.stack)
         clear = Gtk.Button(label="Mark all as done", css_classes=["flat"], margin_bottom=8)
-        clear.connect("clicked", lambda *_: (self.sec and self.sec.clear(), self.refresh(), subprocess.Popen(["pkill", "-RTMIN+13", "waybar"])))
+        clear.connect("clicked", lambda *_: (self.sec and self.sec.clear(), setattr(self, "_box", None), self.refresh(), subprocess.Popen(["pkill", "-RTMIN+13", "waybar"])))
         self.append(clear)
 
     def on_show(self):
+        self._box = self.sec.inbox() if self.sec else None      # what you're reading stays listed while the bar clears
         self.refresh()
         if time.time() - self._loaded_at > 120:
             threading.Thread(target=lambda: GLib.idle_add(self._set_events, calendar_events(days=2, limit=10)), daemon=True).start()
-        if self.sec: self.sec.mark_seen()                 # opening the inbox = messages read
+        if self.sec: self.sec.clear(needs=False)          # opening the inbox = messages and finished agents read
         subprocess.Popen(["pkill", "-RTMIN+13", "waybar"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def _set_events(self, evs):
@@ -587,7 +737,7 @@ class InboxPage(Gtk.Box):
 
     def items(self, now=None):
         now = now or time.time()
-        box = self.sec.inbox(now) if self.sec else {"needs": [], "done": [], "messages": [], "warnings": []}
+        box = dict(self._box) if self._box else self.sec.inbox(now) if self.sec else {"needs": [], "done": [], "messages": [], "warnings": []}
         box["upcoming"] = [{"kind": "event", "title": t, "detail": cal, "t": ts} for ts, t, cal, allday in self._events
                            if not allday and now - 600 <= ts <= now + 36 * 3600][:3]
         return box
@@ -608,16 +758,17 @@ class InboxPage(Gtk.Box):
                                     subtitle_lines=2, title_lines=1)
                 row.add_prefix(Gtk.Image(icon_name=icon))
                 row.add_suffix(Gtk.Label(label=when + ws, css_classes=["dim-label", "caption"], justify=Gtk.Justification.RIGHT, xalign=1))
-                if it.get("address") or key == "upcoming":
+                it["page"] = "calendar" if key == "upcoming" else next((pg for k, pg in ALERT_PAGES.items() if it.get("about", "").startswith(k)), None)
+                if it.get("address") or it["page"]:
                     row.set_activatable(True); row.connect("activated", self._open, it, key)
                 g.add(row)
             self.list.append(g)
         self.stack.set_visible_child_name("list" if any(box[k] for k, *_ in self.SECTIONS) else "empty")
 
     def _open(self, _row, it, key):
-        if key == "upcoming": self.win.show_page("calendar"); return
+        if it.get("page"): self.win.show_page(it["page"]); return
         self.win.hide_panel()
-        subprocess.run(["hyprctl", "dispatch", "focuswindow", f"address:{it['address']}"], capture_output=True)
+        subprocess.Popen(["hyprctl", "dispatch", "focuswindow", f"address:{it['address']}"], stdout=subprocess.DEVNULL)
 
 
 # ───────────────────────── Remote devices (board) ─────────────────────────
@@ -860,13 +1011,20 @@ class RemotePage(Gtk.Box):
     def on_show(self):
         self.search.set_text("")
         if not board_bin(): self.stack.set_visible_child_name("missing"); self.subtitle.set_text(""); return
-        self.devs = board_json("devices", 5) or {}
-        self.go("list"); self.render(); self.reload()
+        self.go("list"); self.render(); self.fresh(self.reload)
         v = os.environ.get("MYOS_REMOTE_VIEW", "")                                        # off-screen audit opens one view
         if v.startswith("detail") or v.startswith("edit"):
             GLib.timeout_add(1200, lambda: (self.open_detail("pi5") if v == "detail" else self.open_edit("pi5"), False)[1])
         elif v: self.go(v)
         if not self._timer: self._timer = GLib.timeout_add_seconds(10, self._tick)
+
+    def fresh(self, then=None):
+        """Read the saved devices again (in the background), show them, then()."""
+        def done(d):
+            if d is not None: self.devs = d
+            self.render()
+            if then: then()
+        in_background(self.win, None, lambda: board_json("devices", 5), done)
 
     def _tick(self):
         if not self.win.is_visible() or self.win.page != "remote": self._timer = None; return False
@@ -1019,7 +1177,7 @@ class RemotePage(Gtk.Box):
                 self.stat.pop(name, None); self.reload(); self.open_detail(name)
             elif ok:
                 self.win.toast(f"{name} added.")
-                self.devs = board_json("devices", 5) or {}; self.render(); self.reload(); self.open_detail(name)
+                self.fresh(lambda: (self.reload(), self.open_detail(name)))
             else:
                 hint = " Check the password and user." if "refused" in msg.lower() or "denied" in msg.lower() else ""
                 self.add_status.set_text((msg or "Couldn't add it.") + hint)
@@ -1177,19 +1335,16 @@ class RemotePage(Gtk.Box):
         self.stack.set_visible_child_name("detail"); self.back.set_visible(True); self.foot.set_visible(False); self.subtitle.set_visible(False)
 
     def _after_rm(self):
-        self.devs = board_json("devices", 5) or {}; self.render(); self.go("list")
+        self.go("list"); self.fresh()
 
     # helpers for device actions
     def quick(self, args, ok_text, after=None):
-        def work():
-            ok, msg = board_run(args, timeout=60)
-            GLib.idle_add(done, ok, msg)
-        def done(ok, msg):
+        def done(r):
+            ok, msg = r or (False, "")
             self.win.toast(ok_text if ok else (msg or "That didn't work"))
             if ok and after: after()
             elif getattr(self, "cur", None) in self.devs and self.stack.get_visible_child_name() == "detail": self.open_detail(self.cur)
-            return False
-        threading.Thread(target=work, daemon=True).start()
+        in_background(self.win, ("board", *args), lambda: board_run(args, timeout=60), done)
 
     def in_term(self, name, args):
         b = board_bin()
@@ -1205,17 +1360,10 @@ class RemotePage(Gtk.Box):
         dlg.set_response_appearance("ok", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_default_response("cancel"); dlg.set_close_response("cancel")
         dlg.connect("response", lambda _d, r: r == "ok" and fn())
-        dlg.present(self.win)
+        self.win.ask(dlg)
 
     def send_file(self, name):
-        self.win.keep_open = True
-        dlg = Gtk.FileDialog(title=f"Send to {name}")
-        def done(d, res):
-            self.win.keep_open = False
-            try: f = d.open_finish(res)
-            except GLib.Error: return
-            if f and f.get_path(): self.quick(["push", name, f.get_path()], f"Sent {Path(f.get_path()).name} to {name}")
-        dlg.open(self.win, None, done)
+        self.win.pick_files(f"Send to {name}", lambda ps: [self.quick(["push", name, f], f"Sent {Path(f).name} to {name}") for f in ps])
 
     def open_port(self, name, row):
         spec = row.get_text().strip()
@@ -1287,9 +1435,9 @@ class RemotePage(Gtk.Box):
             GLib.idle_add(done if ok else fail, msg)
         def fail(msg): self.edit_status.set_text(msg or "Couldn't save."); return False
         def done(_msg):
-            self.win.toast("Saved"); self.devs = board_json("devices", 5) or {}
+            self.win.toast("Saved")
             if new != old and old in self.stat: self.stat[new] = self.stat.pop(old)
-            self.render(); self.open_detail(new or old); return False
+            self.fresh(lambda: self.open_detail(new or old)); return False
         threading.Thread(target=work, daemon=True).start()
 
     # ── actions ──
@@ -1338,9 +1486,10 @@ def phone_summary(st):
     if not ph: return "No phone paired", "Plug the phone in and set it up once.", "none"
     if ph.get("reachable"):
         bits = ["Connected over Wi-Fi"]
+        if st.get("signal"): bits.append(st["signal"])
         if st.get("battery") is not None: bits.append(f"{st['battery']}%" + (" · charging" if st.get("charging") else ""))
         return ph["name"], " · ".join(bits), "on"
-    when = time.strftime("%H:%M", time.localtime(st["seen"])) if st.get("seen") else "not yet today"
+    when = ago(st["seen"]) if st.get("seen") else "never"
     return ph["name"], f"Not reachable · last seen {when}", "away"
 
 PUSH_RULES = [("away", "When the laptop is locked"), ("always", "Always"), ("off", "Never")]
@@ -1384,13 +1533,23 @@ class PhonePage(Gtk.Box):
             bt.set_child(inner); bt.update_property([Gtk.AccessibleProperty.LABEL], [label]); bt.connect("clicked", fn)
             grid.attach(bt, i % 2, i // 2, 1, 1); self.btn[key] = bt
         box.append(grid)
+        self.say_ = Gtk.Entry(placeholder_text="Message or link for the phone", secondary_icon_name="document-send-symbolic", secondary_icon_tooltip_text="Send")
+        self.say_.connect("activate", self.send_text); self.say_.connect("icon-press", self.send_text); box.append(self.say_)
         self.drop_hint = Gtk.Label(label="Drop files here to send them to the phone", css_classes=["dim-label", "hint"])
         box.append(self.drop_hint)
+
+        self.waiting = Adw.PreferencesGroup(visible=False); box.append(self.waiting)
+        self.wait_row = Adw.ActionRow(subtitle_lines=2); self.waiting.add(self.wait_row)
+        cancel = Gtk.Button(label="Cancel", css_classes=["flat"], valign=Gtk.Align.CENTER)
+        cancel.connect("clicked", lambda *_: self.act(["unsend"], "")); self.wait_row.add_prefix(Gtk.Image(icon_name="document-open-recent-symbolic")); self.wait_row.add_suffix(cancel)
 
         files = Adw.PreferencesGroup(title="From the phone", description="On the phone: Share → KDE Connect → this laptop.")
         r = Adw.ActionRow(title="Received files", subtitle="~/Downloads", activatable=True)
         r.add_suffix(Gtk.Image(icon_name="folder-open-symbolic")); r.connect("activated", lambda *_: self.open_path(HOME / "Downloads"))
         files.add(r)
+        self.browse = Adw.ActionRow(title="Browse the phone's files", subtitle="Photos, downloads and folders, over Wi-Fi", activatable=True)
+        self.browse.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        self.browse.connect("activated", lambda *_: (self.win.toast("Opening the phone's files…"), self.act(["browse"], ""))); files.add(self.browse)
         self.get_row = Adw.ActionRow(title="Copy the phone's latest download", subtitle="Over the USB cable", activatable=True, visible=False)
         self.get_row.add_suffix(Gtk.Image(icon_name="folder-download-symbolic"))
         self.get_row.connect("activated", lambda *_: self.act(["get", "1"], "Copied to ~/Downloads/Phone", timeout=600))
@@ -1449,7 +1608,11 @@ class PhonePage(Gtk.Box):
         if not on:
             self.help.set_subtitle("Same Wi-Fi as the laptop? Office and campus Wi-Fi often hide devices from each other: in KDE Connect "
                                    f"on the phone, ⋮ → Add devices by IP → {st.get('laptop_ip') or 'this laptop’s address'}. Or plug in the USB cable.")
-        self.btn["send"].set_sensitive(on or cable); self.btn["clip"].set_sensitive(on); self.btn["find"].set_sensitive(on)
+        self.browse.set_visible(on)
+        self.drop_hint.set_label("Drop files here to send them to the phone" if on or cable else "Files and messages wait here and go out when the phone is back")
+        w = st.get("waiting") or []
+        self.waiting.set_visible(bool(w)); self.wait_row.set_title(f"{len(w)} waiting for the phone"); self.wait_row.set_subtitle(GLib.markup_escape_text(", ".join(x[:60] for x in w[:5])))
+        self.btn["clip"].set_sensitive(on); self.btn["find"].set_sensitive(on)
         self.btn["mirror"].set_sensitive(cable)
         self.btn["mirror"].set_tooltip_text("" if cable else "Needs the USB cable")
         self.get_row.set_visible(cable)
@@ -1466,10 +1629,9 @@ class PhonePage(Gtk.Box):
 
     # ── actions ──
     def act(self, args, done_msg, timeout=120):
-        def work():
-            ok, line = phone_call(args, timeout)
-            GLib.idle_add(lambda: (self.win.toast(done_msg if ok else (line or "That didn't work")), self.reload(), False)[2])
-        threading.Thread(target=work, daemon=True).start()
+        def done(r):
+            ok, line = r or (False, ""); self.win.toast((done_msg or line or "Done") if ok else (line or "That didn't work")); self.reload()
+        in_background(self.win, ("phone", *args), lambda: phone_call(args, timeout), done)
 
     def reconnect(self):
         self.card.set_subtitle("Reconnecting…")
@@ -1483,17 +1645,15 @@ class PhonePage(Gtk.Box):
         if not paths: return
         names = Path(paths[0]).name if len(paths) == 1 else f"{len(paths)} files"
         self.win.toast(f"Sending {names}…")
-        self.act(["send", *paths], f"Sent {names} to the phone", timeout=900)
+        self.act(["send", "--later", *paths], "", timeout=900)
 
-    def pick_files(self, *_):
-        self.win.keep_open = True
-        dlg = Gtk.FileDialog(title="Send to phone")
-        def done(d, res):
-            self.win.keep_open = False
-            try: files = d.open_multiple_finish(res)
-            except GLib.Error: return
-            self.send_paths([f.get_path() for f in files if f.get_path()])
-        dlg.open_multiple(self.win, None, done)
+    def send_text(self, *_):
+        t = self.say_.get_text().strip()
+        if not t: return
+        self.say_.set_text("")
+        self.act(["send", "--later", *([t] if t.startswith(("http://", "https://")) and " " not in t else ["-t", t])], "")
+
+    def pick_files(self, *_): self.win.pick_files("Send to phone", self.send_paths)
 
     def _dropped(self, _t, value, _x, _y):
         self.send_paths([f.get_path() for f in value.get_files() if f.get_path()]); return True
@@ -1523,6 +1683,22 @@ def disk_json(args, timeout=180):
     try: return json.loads(subprocess.run([b, *args, "--json"], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL).stdout or "null")
     except (subprocess.TimeoutExpired, ValueError, OSError): return None
 
+RUNNING = set()
+def in_background(win, key, work, done=None):
+    """work() in a thread, then done(its result) back on the UI thread. Nothing that runs a program may run on the UI thread: the
+    window can't redraw or answer until it's finished. The same key clicked again while it's running is ignored."""
+    if key is not None and key in RUNNING: win.toast("Still working on that…"); return
+    if key is not None: RUNNING.add(key)
+    def finish(r):
+        RUNNING.discard(key)
+        if done: done(r)
+        return False
+    def go():
+        try: r = work()
+        except Exception as e: print(f"{key or 'background'}: {e}", file=sys.stderr); r = None
+        GLib.idle_add(finish, r)
+    threading.Thread(target=go, daemon=True).start()
+
 def human_bytes(n):
     for u in ("B", "KB", "MB", "GB", "TB"):
         if n < 1000 or u == "TB": return f"{n:.0f} {u}" if u in ("B", "KB", "MB") else f"{n:.1f} {u}"
@@ -1535,17 +1711,24 @@ class StoragePage(Gtk.Box):
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.win, self.data, self._busy = win, None, False
-        rb = Gtk.Button(icon_name="view-refresh-symbolic", css_classes=["flat", "circular"], tooltip_text="Check again")
-        rb.connect("clicked", lambda *_: self.reload()); self.append(header("Storage", rb))
+        self.refresh_btn = Gtk.Button(icon_name="view-refresh-symbolic", css_classes=["flat", "circular"], tooltip_text="Check again")
+        self.refresh_btn.connect("clicked", lambda *_: self.reload())
+        self.append(header("Storage", self.refresh_btn))
         self.stack = Gtk.Stack(vexpand=True); self.append(self.stack)
         self.stack.add_named(status("drive-harddisk-symbolic", "Checking the disk…", ""), "loading")
         self.stack.add_named(status("dialog-information-symbolic", "The disk tool isn't installed", "Run: bash scripts/install-panels.sh"), "missing")
+        self.stack.add_named(status("dialog-warning-symbolic", "Couldn't check the disk", "Use Check again to retry."), "error")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=4, margin_end=4)
         self.free_lbl = Gtk.Label(xalign=0, css_classes=["storage-free"]); top.append(self.free_lbl)
         self.bar = Gtk.ProgressBar(css_classes=["disk-bar"]); top.append(self.bar)      # colour = how full it is (CSS)
         self.free_btn = Gtk.Button(css_classes=["pill", "suggested-action"], halign=Gtk.Align.CENTER, margin_top=6)
         self.free_btn.connect("clicked", lambda *_: self.free_all()); top.append(self.free_btn)
+        self.cleanup_status = Gtk.Label(xalign=0, wrap=True, visible=False, css_classes=["dim-label"])
+        self.work_row = Gtk.Box(spacing=10, visible=False); self.work_bar = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER, css_classes=["meter"])
+        self.stop_btn = Gtk.Button(label="Stop", css_classes=["flat"]); self.stop_btn.connect("clicked", lambda *_: self.stop_clean())
+        self.work_row.append(self.work_bar); self.work_row.append(self.stop_btn); top.append(self.work_row)
+        top.append(self.cleanup_status)
         box.append(top)
         self.safe = Adw.PreferencesGroup(title="Safe to free", description="Caches and leftovers that come back by themselves when needed.")
         self.root = Adw.PreferencesGroup(title="Needs your password", description="Run these in a terminal.")
@@ -1555,8 +1738,14 @@ class StoragePage(Gtk.Box):
         self.dup_row = Adw.ActionRow(title="Find duplicate files", subtitle="Downloads, Documents, Pictures, Desktop, Videos", activatable=True)
         self.dup_row.add_suffix(Gtk.Image(icon_name="edit-find-symbolic")); self.dup_row.connect("activated", lambda *_: self.load_dupes())
         self.files.add(self.big_row); self.files.add(self.dup_row)
+        self.tidy = Adw.PreferencesGroup(title="Tidy Downloads", description="Sorts files older than a day into folders by kind.", visible=False)
+        self.tidy_row = Adw.ActionRow(subtitle_lines=3); self.tidy_btn, self.undo_btn = (Gtk.Button(label=l, css_classes=["flat"], valign=Gtk.Align.CENTER) for l in ("Tidy", "Undo"))
+        self.undo_btn.connect("clicked", lambda *_: self.tidy_do("undo")); self.tidy_btn.connect("clicked", lambda *_: self.tidy_do("--apply"))
+        self.tidy_row.add_suffix(self.undo_btn); self.tidy_row.add_suffix(self.tidy_btn); self.tidy.add(self.tidy_row)
+        self.tidy_day = Adw.SwitchRow(title="Every day by itself"); self.tidy.add(self.tidy_day); self._quiet = False
+        self.tidy_day.connect("notify::active", lambda r, _p: self._quiet or self.tidy_do("on" if r.get_active() else "off"))
         self.found = Adw.PreferencesGroup(visible=False)
-        for g in (self.safe, self.root, self.files, self.found): box.append(g)
+        for g in (self.safe, self.root, self.tidy, self.files, self.found): box.append(g)
         self.stack.add_named(scroller(box), "main")
         self._rows = []
 
@@ -1567,12 +1756,39 @@ class StoragePage(Gtk.Box):
 
     def reload(self):
         if self._busy: return
-        self._busy = True
-        threading.Thread(target=lambda: GLib.idle_add(self.render, disk_json([])), daemon=True).start()
+        self.set_busy(True)
+        threading.Thread(target=lambda: GLib.idle_add(self.render, disk_json([])), daemon=True).start(); self.load_tidy()
+
+    def load_tidy(self):
+        def work():
+            try: GLib.idle_add(self.show_tidy, json.loads(query({"t": f"{LB}/tidy --json"})["t"]))
+            except ValueError: pass                            # not installed: the group stays hidden
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_tidy(self, t):
+        n = t["files"]
+        self.tidy_row.set_title(f"{n} files to sort" if n > 1 else "1 file to sort" if n else "Downloads is tidy"); self.tidy_row.set_subtitle(GLib.markup_escape_text(t["summary"]))
+        self.tidy_btn.set_visible(n > 0); self.undo_btn.set_visible(t["undo"] > 0); self.undo_btn.set_tooltip_text(f"Put the last {t['undo']} back")
+        self._quiet = True; self.tidy_day.set_active(t["enabled"]); self._quiet = False
+        self.tidy.set_visible(True); return False
+
+    def tidy_do(self, what):
+        self.tidy.set_sensitive(False)
+        def work():
+            msg = run_tool([str(HOME / ".local/bin/tidy"), what], 120)
+            GLib.idle_add(lambda: (self.tidy.set_sensitive(True), self.win.toast(msg), self.load_tidy(), False)[3])
+        threading.Thread(target=work, daemon=True).start()
+
+    def set_busy(self, busy):
+        self._busy = busy
+        for widget in (self.refresh_btn, self.free_btn, self.safe):
+            widget.set_sensitive(not busy)
 
     def render(self, data):
-        self._busy = False
-        if not data: self.stack.set_visible_child_name("missing"); return False
+        self.set_busy(False)
+        if not data:
+            self.stack.set_visible_child_name("error" if disk_bin() else "missing")
+            return False
         self.data = data; d = data["disk"]
         self.free_lbl.set_markup(f"<b>{human_bytes(d['free'])} free</b>  <span alpha='60%'>of {human_bytes(d['total'])}</span>")
         self.bar.set_fraction(d["used_pct"] / 100)
@@ -1597,30 +1813,59 @@ class StoragePage(Gtk.Box):
         self.stack.set_visible_child_name("main"); return False
 
     def ask(self, its):
+        if self._busy or not its:
+            return
         size = sum(i["size"] for i in its)
         body = "\n".join(f"• {i['title']}" + (f" ({human_bytes(i['size'])})" if i["size"] else "") for i in its)
         dlg = Adw.AlertDialog(heading=f"Free {human_bytes(size)}?" if size else "Clean up?", body=body + "\n\nThese come back by themselves when needed.")
         dlg.add_response("cancel", "Cancel"); dlg.add_response("ok", "Free")
         dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED); dlg.set_default_response("ok"); dlg.set_close_response("cancel")
-        self.win.keep_open = True
-        def done(_d, r):
-            self.win.keep_open = False
-            if r == "ok": self.clean([i["id"] for i in its])
-        dlg.connect("response", done); dlg.present(self.win)
+        dlg.connect("response", lambda _d, r: r == "ok" and self.clean(its)); self.win.ask(dlg)
 
     def free_all(self):
         if self.data: self.ask([i for i in self.data["items"] if not i["root"] and i["id"] not in self.SKIP_IN_ALL])
 
-    def clean(self, ids):
-        self.free_btn.set_sensitive(False); self.free_btn.set_label("Freeing…")
+    def clean(self, items):
+        if self._busy:
+            return
+        self.set_busy(True)
+        self.cleanup_status.set_visible(True)
+        self.cleanup_status.set_label("Starting cleanup…"); self._stop = False
+        self.free_btn.set_visible(False); self.work_row.set_visible(True); self.stop_btn.set_sensitive(True); self.stop_btn.set_label("Stop")
+        beat = GLib.timeout_add(150, lambda: (self.work_bar.pulse(), True)[1])      # one step can take minutes: show it's alive
+        free = lambda: os.statvfs("/").f_bavail * os.statvfs("/").f_frsize
+        before = free()
+
+        def show_progress(message):
+            self.cleanup_status.set_label(message)
+            return False
+
         def work():
-            res = disk_json(["clean", *ids], timeout=1800) or []
-            GLib.idle_add(done, res)
-        def done(res):
-            self.free_btn.set_sensitive(True)
-            failed = [m for _i, ok, m in res if not ok]
-            self.win.toast(failed[0] if failed else "Done: space freed"); self.reload(); return False
+            failures = []
+            for step, item in enumerate(items, 1):
+                if self._stop: break
+                title = item["title"]
+                GLib.idle_add(show_progress, f"Cleaning {step} of {len(items)} · {title}")
+                result = disk_json(["clean", item["id"]], timeout=660)
+                if not result:
+                    failures.append(f"{title}: cleanup timed out or couldn't be completed")
+                elif not result[0][1]:
+                    failures.append(f"{title}: {result[0][2]}")
+            GLib.idle_add(done, failures)
+
+        def done(failures):
+            GLib.source_remove(beat); self.work_row.set_visible(False); self.set_busy(False)
+            self.cleanup_status.set_visible(bool(failures))
+            if failures:
+                self.cleanup_status.set_label("\n".join(failures))
+            self.win.toast(("Stopped. " if self._stop else "Some steps failed. " if failures else "") + f"Freed {human_bytes(max(0, free() - before))}")
+            self.reload()
+            return False
+
         threading.Thread(target=work, daemon=True).start()
+
+    def stop_clean(self):
+        self._stop = True; self.stop_btn.set_sensitive(False); self.stop_btn.set_label("Stopping after this one…")
 
     def _show_found(self, title, rows):
         for r in getattr(self, "_found_rows", []): self.found.remove(r)
@@ -1660,7 +1905,8 @@ class StoragePage(Gtk.Box):
         row.set_sensitive(False)
         def work():
             b = disk_bin()
-            ok = bool(b) and subprocess.run([b, "trash", *paths], capture_output=True, timeout=300).returncode == 0
+            try: ok = bool(b) and subprocess.run([b, "trash", *paths], capture_output=True, timeout=300).returncode == 0
+            except (subprocess.TimeoutExpired, OSError): ok = False
             GLib.idle_add(done, ok)
         def done(ok):
             row.set_sensitive(not ok); row.set_subtitle("Moved to the Trash" if ok else row.get_subtitle())
@@ -1685,6 +1931,8 @@ def security_headline(summary):
     if w: return f"{w} thing{'s' if w > 1 else ''} worth fixing", "warning"
     return "Looking good", "success"
 
+SEC_LAST = HOME / ".cache/myos/security-last.json"
+
 class SecurityPage(Gtk.Box):
     """This laptop's security checkup in plain words, worst first. Read-only; fixes are buttons (safe ones) or copied commands."""
     def __init__(self, win):
@@ -1708,7 +1956,11 @@ class SecurityPage(Gtk.Box):
 
     def on_show(self):
         if not security_bin(): self.stack.set_visible_child_name("missing"); return
-        if not self.loaded: self.stack.set_visible_child_name("loading")
+        if not self.loaded:
+            self.stack.set_visible_child_name("loading")
+            try: self.render(json.loads(SEC_LAST.read_text()))          # the checkup takes seconds: start from the last one
+            except (OSError, ValueError, KeyError, TypeError): pass
+            if self.loaded: self.counts.set_label("Last result · checking again…")
         self.reload()
 
     def reload(self):
@@ -1763,6 +2015,122 @@ class SecurityPage(Gtk.Box):
                          start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+# ───────────────────────── Live pages (control center, sound, system, battery, assistant) ─────────────────────────
+HS, LB = "~/.config/hypr/scripts", "~/.local/bin"
+POWER_MODES = (("power-saver", "Saver"), ("balanced", "Balanced"), ("performance", "Performance"))
+
+def query(cmds):
+    """Run read-only commands together: {key: output}. A missing tool or a slow one = ""."""
+    from concurrent.futures import ThreadPoolExecutor
+    def one(cmd):
+        argv = shlex.split(cmd); argv[0] = os.path.expanduser(argv[0])
+        try: return subprocess.run(argv, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL).stdout
+        except (OSError, subprocess.TimeoutExpired): return ""
+    with ThreadPoolExecutor(8) as ex: return dict(zip(cmds, ex.map(one, cmds.values())))
+
+def clear(box):
+    while (c := box.get_first_child()): box.remove(c)
+
+def shortcut_button(name, icon, on_click):
+    b = Gtk.Button(css_classes=["flat", "cc-short"], hexpand=True); v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+    v.append(Gtk.Image(icon_name=icon, pixel_size=18)); v.append(Gtk.Label(label=name, ellipsize=Pango.EllipsizeMode.END)); b.set_child(v)
+    b.connect("clicked", on_click); return b
+
+class LivePage(Gtk.Box):
+    """A page that reads its state in the background every EVERY seconds, only while you look at it.
+    Subclasses: read() runs in a worker thread, render(data) puts it on screen."""
+    EVERY = 3
+    def __init__(self, win, name):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.win, self.name, self._timer, self._busy, self._gen, self._pending = win, name, None, False, 0, {}
+
+    def on_show(self):
+        self.reload()
+        if not self._timer: self._timer = GLib.timeout_add_seconds(self.EVERY, self._tick)
+
+    def _tick(self):
+        if not self.win.is_visible() or self.win.page != self.name: self._timer = None; return False
+        self.reload(); return True
+
+    def reload(self):
+        if self._busy: return
+        self._busy, gen = True, self._gen
+        def work():
+            try: data = self.read()
+            except Exception as e: print(f"{self.name}: {e}", file=sys.stderr); data = None
+            def done():
+                self._busy = False
+                if data is not None and gen == self._gen: self.render(data)      # else you changed something meanwhile: the next refresh has the truth
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def launch(self, cmd):
+        """Close first (a screenshot must not include this panel), then run."""
+        self.win.hide_panel()
+        subprocess.Popen(["sh", "-c", f"sleep 0.3; exec {cmd}"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def act(self, cmd, timeout=30):
+        """Run a command (string or argv), say why if it fails, then show the new state."""
+        self._gen += 1                                        # a refresh that started before this click would show the old state
+        argv = shlex.split(cmd) if isinstance(cmd, str) else list(cmd); argv[0] = os.path.expanduser(argv[0])
+        def work():
+            try:
+                r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+                err = "" if r.returncode == 0 else ((r.stderr or r.stdout).strip().splitlines() or [f"Failed (exit {r.returncode})"])[-1]
+            except (OSError, subprocess.TimeoutExpired) as e: err = f"Couldn't do that: {e}"
+            def done():
+                if err: self.win.toast(err)
+                self._gen += 1; self._busy = False; self.reload(); return False
+            GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def slider(self, icon, name, cmd, lowest=0, on_icon=None):
+        """icon + slider + percent; cmd gets {v}. The row is .row, the label .pct, the icon .icon."""
+        row = Gtk.Box(spacing=4)
+        if on_icon: b = Gtk.Button(icon_name=icon, css_classes=["flat", "circular"], tooltip_text=f"Mute {name.lower()}"); b.connect("clicked", on_icon)
+        else: b = Gtk.Image(icon_name=icon, margin_start=9, margin_end=9)
+        s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lowest, 100, 5); s.set_hexpand(True)
+        s.update_property([Gtk.AccessibleProperty.LABEL], [name])
+        pct = Gtk.Label(width_chars=5, xalign=1, css_classes=["cc-pct"])
+        s.connect("change-value", lambda _s, _t, v: self._slide(s, cmd, max(lowest, min(100, round(v)))))
+        for w in (b, s, pct): row.append(w)
+        s.pct, s.icon, s.row = pct, b, row; return s
+
+    def show_level(self, s, vol, muted, on="audio-volume-high-symbolic", off="audio-volume-muted-symbolic"):
+        s.set_value(vol); s.pct.set_text("Muted" if muted else f"{vol}%"); s.icon.set_icon_name(off if muted else on)
+        s.icon.set_tooltip_text("Unmute" if muted else "Mute")
+
+    def _slide(self, s, cmd, v):
+        """Follow the finger, but run one command at a time and always finish on the last value."""
+        self._gen += 1; s.pct.set_text(f"{v}%"); running = s in self._pending; self._pending[s] = v
+        if running: return False
+        def work():
+            last = None
+            while (want := self._pending[s]) != last:
+                run_tool(cmd.format(v=want).split(), 5); last = want
+            GLib.idle_add(lambda: self._slid(s, last))
+        threading.Thread(target=work, daemon=True).start(); return False
+
+    def _slid(self, s, last):
+        v = self._pending.pop(s); self._gen += 1
+        if v != last: s.emit("change-value", Gtk.ScrollType.JUMP, float(v))       # moved while the worker was finishing
+        return False
+
+    def power_modes(self):
+        """Saver | Balanced | Performance; set_power(output of powerprofilesctl get) marks the current one."""
+        self.power = Gtk.Box(css_classes=["linked", "cc-power"], homogeneous=True); self.modes = {}
+        for mode, name in POWER_MODES:
+            b = Gtk.ToggleButton(label=name, tooltip_text=f"Power mode: {name.lower()}")
+            b.connect("clicked", lambda _b, m=mode: self.act(f"sh -c 'powerprofilesctl set {m} && {{ pkill -RTMIN+9 waybar || true; }}'"))
+            self.modes[mode] = b; self.power.append(b)
+        return self.power
+
+    def set_power(self, text):
+        self.power.set_visible(bool(text.strip()))
+        for m, btn in self.modes.items(): btn.set_active(m == text.strip())
+
+
 # ───────────────────────── Battery health (the `battery-health` tool) ─────────────────────────
 def battery_bin():
     import shutil
@@ -1775,18 +2143,34 @@ def health_points(history, width, height, lo=75.0, hi=100.0):
     return [((i / (n - 1) if n > 1 else 1.0) * width, (1 - (min(hi, max(lo, h["health"])) - lo) / (hi - lo)) * height)
             for i, h in enumerate(history)]
 
-class BatteryPage(Gtk.Box):
-    """How the battery is aging: health vs new, cycles, the trend over time, and what's happening right now."""
+def battery_now(d):
+    """'Charging · 46 W · full in about 50 min' from battery-health's report."""
+    w, parts = d.get("power_w") or 0, [d["status"]]
+    if w >= 0.5: parts.append(f"{w:.0f} W")
+    def span(h):
+        m = round(h * 12) * 5 if h >= 1 else round(h * 60)            # to 5 minutes once it's hours
+        return " ".join(x for x in (f"{m // 60} h" if m >= 60 else "", f"{m % 60} min" if m % 60 or not m else "") if x)
+    if d["status"] == "Charging" and w >= 0.5 and d.get("now_wh"): parts.append(f"full in about {span(max(0, d['full_wh'] - d['now_wh']) / w)}")
+    elif d["status"] == "Discharging" and d.get("hours_left"): parts.append(f"about {span(d['hours_left'])} left")
+    return " · ".join(parts)
+
+class BatteryPage(LivePage):
+    """What the battery is doing now and the power mode, then how it's aging: health vs new, cycles, the trend."""
+    EVERY = 5
     def __init__(self, win):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self.win, self.data = win, None
+        super().__init__(win, "battery"); self.data = None
         self.append(header("Battery"))
         self.stack = Gtk.Stack(vexpand=True); self.append(self.stack)
         self.stack.add_named(status("battery-missing-symbolic", "No battery found", ""), "none")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_start=6)
-        self.big = Gtk.Label(xalign=0, css_classes=["bat-big"]); self.verdict = Gtk.Label(xalign=0, css_classes=["dim-label"])
-        top.append(self.big); top.append(self.verdict); box.append(top)
+        self.now = Gtk.Label(xalign=0, css_classes=["bat-big"]); self.doing = Gtk.Label(xalign=0, css_classes=["dim-label"])
+        self.bar = Gtk.ProgressBar(css_classes=["disk-bar"], margin_top=8, margin_end=6)
+        for w in (self.now, self.doing, self.bar): top.append(w)
+        box.append(top); box.append(self.power_modes())
+        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_start=6)
+        self.big = Gtk.Label(xalign=0, css_classes=["sec-headline"]); self.verdict = Gtk.Label(xalign=0, css_classes=["dim-label"])
+        head.append(self.big); head.append(self.verdict); box.append(head)
         self.chart = Gtk.DrawingArea(content_height=110, css_classes=["bat-chart"]); self.chart.set_draw_func(self._draw)
         box.append(self.chart)
         self.chart_note = Gtk.Label(xalign=0, css_classes=["dim-label", "hint"], margin_start=6); box.append(self.chart_note)
@@ -1800,29 +2184,29 @@ class BatteryPage(Gtk.Box):
         box.append(tips)
         self.stack.add_named(scroller(box), "main")
 
-    def on_show(self):
+    def read(self):
         b = battery_bin()
-        if not b: self.stack.set_visible_child_name("none"); return
-        def work():
-            try: d = json.loads(subprocess.run([b, "--json"], capture_output=True, text=True, timeout=10).stdout or "null")
-            except (subprocess.TimeoutExpired, ValueError, OSError): d = None
-            GLib.idle_add(self.render, d)
-        threading.Thread(target=work, daemon=True).start()
+        o = query({"bat": f"{shlex.quote(b)} --json" if b else "false", "power": "powerprofilesctl get"})
+        try: return json.loads(o["bat"] or "null"), o["power"]
+        except ValueError: return None, o["power"]
 
-    def render(self, d):
+    def render(self, data):
+        d, power = data
         if not d: self.stack.set_visible_child_name("none"); return False
+        self.set_power(power)
+        self.now.set_markup(f"<b>{d['percent']}%</b>"); self.doing.set_label(battery_now(d)); self.bar.set_fraction(d["percent"] / 100)
+        (self.bar.add_css_class if d["percent"] <= 25 and d["status"] == "Discharging" else self.bar.remove_css_class)("crit")
         self.data = d
-        self.big.set_markup(f"<b>{d['health']:.0f}%</b> <span size='small' alpha='60%'>health</span>")
+        self.big.set_label(f"Health {d['health']:.0f}%")
         self.verdict.set_label(f"{d['verdict']} · holds {d['full_wh']:.1f} of {d['design_wh']:.1f} Wh it had when new")
         t = d.get("trend")
         self.chart_note.set_label("History builds up with one reading a day." if not t else
+                                  f"Only {t['days']} days of history: a trend needs about 90." if t["days"] < 90 else
                                   f"Last {t['days']} days: " + (f"−{t['per_year']}% a year" if t["per_year"] else "no measurable loss")
                                   + (f" · about {d['years_to_worn']} years until 80 %" if d.get("years_to_worn") else ""))
         for r in self._rows: self.facts.remove(r)
         self._rows = []
-        now = f"{d['percent']}% · {d['status'].lower()}" + (f" · {d['power_w']:.1f} W" if d.get("power_w") else "") \
-              + (f" · about {d['hours_left']} h left" if d.get("hours_left") else "")
-        for title, sub in (("Right now", now), ("Charge cycles", str(d["cycles"]) if d.get("cycles") is not None else "not reported"),
+        for title, sub in (("Charge cycles", str(d["cycles"]) if d.get("cycles") is not None else "not reported"),
                            ("Battery", f"{d.get('maker') or ''} {d.get('tech') or ''} · {d['design_wh']:.0f} Wh".strip())):
             row = Adw.ActionRow(title=title, subtitle=sub); self.facts.add(row); self._rows.append(row)
         self.chart.queue_draw(); self.stack.set_visible_child_name("main"); return False
@@ -1857,8 +2241,8 @@ def projects_json(gh=False, timeout=60):
     except (subprocess.TimeoutExpired, ValueError, OSError): return None
 
 def project_attention(i):
-    """True when a repo has something to do: uncommitted work, commits to push/pull, failing CI or open PRs."""
-    return bool(i.get("changed") or i.get("ahead") or i.get("behind") or i.get("ci") == "fail" or i.get("prs"))
+    """True when a repo has something to do: uncommitted work, commits to push/pull or on no server, failing CI or open PRs."""
+    return bool(i.get("changed") or i.get("ahead") or i.get("local") or i.get("behind") or i.get("ci") == "fail" or i.get("prs"))
 
 class ProjectsPage(Gtk.Box):
     """Every repo at a glance: branch, uncommitted work, push/pull, CI and PRs. Click one = VS Code + terminal there."""
@@ -1869,15 +2253,19 @@ class ProjectsPage(Gtk.Box):
         rb.connect("clicked", lambda *_: self.reload()); self.append(header("Projects", rb))
         self.stack = Gtk.Stack(vexpand=True); self.append(self.stack)
         self.stack.add_named(status("folder-symbolic", "Looking at your repos…", ""), "loading")
-        self.stack.add_named(status("dialog-information-symbolic", "No projects found", "Repos in ~/Projects show up here (projects --help)"), "missing")
+        self.stack.add_named(status("dialog-information-symbolic", "No projects found", "Repos in ~/Projects and ~/work show up here (projects --help)"), "missing")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.note = Gtk.Label(xalign=0, css_classes=["dim-label"], margin_start=6); box.append(self.note)
+        self.search = Gtk.SearchEntry(placeholder_text="Search repos"); box.append(self.search)
+        self.search.connect("search-changed", lambda *_: self.filter()); self.search.connect("stop-search", lambda *_: win.hide_panel())
+        self.search.connect("activate", lambda *_: next((r.activate() for _, r in self._rows if r.get_visible()), None))
         self.todo = Adw.PreferencesGroup(title="Needs attention"); self.rest = Adw.PreferencesGroup(title="Up to date")
         box.append(self.todo); box.append(self.rest)
         self.stack.add_named(scroller(box), "main")
         self.loaded = False
 
     def on_show(self):
+        self.search.set_text("")
         if not projects_bin(): self.stack.set_visible_child_name("missing"); return
         if not self.loaded: self.stack.set_visible_child_name("loading")
         self.reload()
@@ -1901,14 +2289,25 @@ class ProjectsPage(Gtk.Box):
             icon, cls = (("dialog-error-symbolic", "error") if i.get("ci") == "fail" else
                          ("document-edit-symbolic", "warning") if project_attention(i) else ("object-select-symbolic", "success"))
             row.add_prefix(Gtk.Image(icon_name=icon, css_classes=[cls]))
-            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            if i.get("url"):
+                url = i["url"] + ("/pulls" if i.get("prs") else "/actions" if i.get("ci") == "fail" else "")
+                b = Gtk.Button(icon_name="web-browser-symbolic", css_classes=["flat", "circular"], valign=Gtk.Align.CENTER,
+                               tooltip_text="Open its pull requests" if i.get("prs") else "See what failed" if i.get("ci") == "fail" else "Open on GitHub")
+                b.connect("clicked", lambda _b, u=url: (self.win.hide_panel(), subprocess.Popen(["xdg-open", u], start_new_session=True))); row.add_suffix(b)
+            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic")); row.words = f"{i['name']} {i['branch']} {i['path']}".lower()
             row.connect("activated", lambda _r, p=i["path"]: self.open(p))
             g = self.todo if project_attention(i) else self.rest
             g.add(row); self._rows.append((g, row))
         n = sum(project_attention(i) for i in items)
         self.note.set_label(f"{len(items)} repos · {n} need attention" + ("" if gh else " · checking GitHub…"))
-        self.todo.set_visible(n > 0); self.rest.set_visible(n < len(items))
-        self.stack.set_visible_child_name("main"); return False
+        self.filter(); self.stack.set_visible_child_name("main")
+        if not gh: self.search.grab_focus()
+        return False
+
+    def filter(self):
+        q = self.search.get_text().lower().split()
+        for _, r in self._rows: r.set_visible(all(w in r.words for w in q))
+        for g in (self.todo, self.rest): g.set_visible(any(r.get_visible() for h, r in self._rows if h is g))
 
     def open(self, path):
         self.win.hide_panel()
@@ -1925,6 +2324,14 @@ def stack_state(items):
     up = sum(c["state"] == "running" for c in items)
     if up == len(items): return "running", f"all {up} running" if up > 1 else "running"
     return ("partial", f"{up} of {len(items)} running") if up else ("stopped", "stopped")
+
+def run_tool(argv, timeout):
+    """Run a helper command → its last line of output, or why it didn't finish (never raises: used in worker threads)."""
+    try: r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired: return f"{Path(argv[0]).name} is taking too long; it was stopped"
+    except OSError as e: return f"Couldn't run {Path(argv[0]).name}: {e.strerror}"
+    lines = (r.stdout or r.stderr).strip().splitlines()
+    return lines[-1] if lines else "Done" if r.returncode == 0 else f"Failed (exit {r.returncode})"
 
 class ServicesPage(Gtk.Box):
     """Dev servers and ports your programs listen on, and Docker containers by compose project: stop, start, logs."""
@@ -1984,7 +2391,7 @@ class ServicesPage(Gtk.Box):
             self._add(self.ports, row)
         if not d["ports"]: self._add(self.ports, Adw.ActionRow(title="Nothing listening", subtitle="Start a dev server and it shows up here"))
         cs = d.get("containers")
-        if cs is None: self._add(self.docker, Adw.ActionRow(title="Docker isn't available", subtitle="Not installed, or not running"))
+        if cs is None: self._add(self.docker, Adw.ActionRow(title="Docker isn't available", subtitle="Not running, or not open to your account (being in the docker group equals root)"))
         elif not cs: self._add(self.docker, Adw.ActionRow(title="No containers"))
         for proj, items in (d.get("stacks") or {}).items():
             if proj:
@@ -2014,10 +2421,8 @@ class ServicesPage(Gtk.Box):
         self.win.hide_panel(); subprocess.Popen(argv, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def act(self, args):
-        def work():
-            r = subprocess.run([services_bin(), *args], capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
-            GLib.idle_add(lambda: (self.win.toast((r.stdout or r.stderr).strip().splitlines()[-1] if (r.stdout or r.stderr).strip() else "Done"), self.reload(), False)[2])
-        self.win.toast("Working…"); threading.Thread(target=work, daemon=True).start()
+        if tuple(args) not in RUNNING: self.win.toast("Working…")
+        in_background(self.win, tuple(args), lambda: run_tool([services_bin(), *args], 180), lambda msg: (self.win.toast(msg or "That didn't work"), self.reload()))
 
 
 # ───────────────────────── Agent tasks (the `tasks` tool) ─────────────────────────
@@ -2066,7 +2471,7 @@ class TasksPage(Gtk.Box):
     def render(self, ts, repos):
         if repos is not None:
             self._repos = [r["path"] for r in repos]
-            self.repo.set_model(Gtk.StringList.new([r["name"] for r in repos] or ["(no repos in ~/Projects)"]))
+            self.repo.set_model(Gtk.StringList.new([r["name"] for r in repos] or ["(no projects found)"]))
         for g, r in self._rows: g.remove(r)
         self._rows = []
         for t in ts:
@@ -2108,14 +2513,504 @@ class TasksPage(Gtk.Box):
             line = " ".join(shlex.quote(c) for c in cmd) + ("" if "-f" in args else " | less -R")
             subprocess.Popen(terminal_cmd(f"task {tid}", "sh", "-c", line),
                              start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif args[0] == "discard":
+            dlg = Adw.AlertDialog(heading="Discard this task?", body="The agent's branch and its changes are deleted. This can't be undone.")
+            dlg.add_response("cancel", "Keep"); dlg.add_response("ok", "Discard")
+            dlg.set_response_appearance("ok", Adw.ResponseAppearance.DESTRUCTIVE); dlg.set_default_response("cancel"); dlg.set_close_response("cancel")
+            dlg.connect("response", lambda _d, r: r == "ok" and self.run([tasks_bin(), "discard", tid])); self.win.ask(dlg)
         else: self.run([tasks_bin(), args[0], tid])
 
     def run(self, argv):
-        def work():
-            r = subprocess.run(argv, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
-            msg = (r.stdout or r.stderr).strip().splitlines()
-            GLib.idle_add(lambda: (self.win.toast(msg[-1] if msg else "Done"), self.reload(), False)[2])
-        threading.Thread(target=work, daemon=True).start()
+        in_background(self.win, tuple(argv), lambda: run_tool(argv, 120), lambda msg: (self.win.toast(msg or "That didn't work"), self.reload()))
+
+
+# ───────────────────────── Control center ─────────────────────────
+CC_LAYOUT = HOME / ".config/myos/control-center.json"          # {"tiles": [...], "shortcuts": [...]}: what shows, in order
+# read-only queries, run together each time the page refreshes
+CC_QUERIES = {
+    "wifi": "nmcli radio wifi", "net": "nmcli -t -f NAME,TYPE con show --active",
+    "bt": "bluetoothctl show", "bt_dev": "bluetoothctl devices Connected",
+    "dnd": "swaync-client -D -sw", "count": "swaync-client -c -sw", "night": "pgrep -x wlsunset",
+    "awake": f"{HS}/keep-awake.sh status", "tablet": f"{HS}/tablet-control.py status", "profile": f"{LB}/profile --json",
+    "power": "powerprofilesctl get", "vol": "wpctl get-volume @DEFAULT_AUDIO_SINK@", "mic": "wpctl get-volume @DEFAULT_AUDIO_SOURCE@",
+    "bright": "brightnessctl -m", "media": "playerctl metadata --format '{{status}}\t{{title}}\t{{artist}}'",
+}
+# key: (name, icon, page behind the arrow, command to switch it; {v} = on|off)
+CC_TILES = {
+    "wifi": ("Wi-Fi", "network-wireless-symbolic", "wifi", f"{HS}/cc-toggle.sh wifi {{v}}"),
+    "bt": ("Bluetooth", "bluetooth-symbolic", "bluetooth", f"{HS}/cc-toggle.sh bt {{v}}"),
+    "dnd": ("Do not disturb", "notifications-disabled-symbolic", None, f"{HS}/cc-toggle.sh dnd {{v}}"),
+    "mic": ("Microphone", "audio-input-microphone-symbolic", None, f"{HS}/cc-toggle.sh mic {{v}}"),
+    "night": ("Night light", "weather-clear-night-symbolic", None, f"{HS}/cc-toggle.sh night {{v}}"),
+    "awake": ("Keep awake", "weather-clear-symbolic", None, f"{HS}/keep-awake.sh {{v}}"),
+    "tablet": ("Pad control", "input-tablet-symbolic", None, f"{HS}/cc-toggle.sh tablet {{v}}"),
+    "profile": ("Profile", "applications-science-symbolic", None, f"{LB}/profile menu"),
+}
+# key: (name, icon, "page:NAME" to open here, or a command)
+CC_SHORTCUTS = {
+    "screenshot": ("Screenshot", "camera-photo-symbolic", f"{HS}/screenshot.sh menu"),
+    "record": ("Record", "media-record-symbolic", f"{HS}/record.sh toggle"),
+    "clipboard": ("Clipboard", "edit-paste-symbolic", "page:clipboard"),
+    "dictate": ("Dictate", "audio-input-microphone-symbolic", f"{LB}/ai-dictate toggle"),
+    "assistant": ("Assistant", "chat-message-new-symbolic", f"{LB}/ai-chat"),
+    "files": ("Find files", "system-search-symbolic", f"{LB}/ai-search"),
+    "phone": ("Phone", "phone-symbolic", "page:phone"),
+    "projects": ("Projects", "folder-symbolic", "page:projects"),
+    "storage": ("Storage", "drive-harddisk-symbolic", "page:storage"),
+    "security": ("Security", "security-high-symbolic", "page:security"),
+    "hydration": ("Hydration", "weather-showers-symbolic", f"{LB}/myos-hydration panel"),
+    "sound": ("Sound", "audio-volume-high-symbolic", "page:sound"),
+    "system": ("System", "utilities-system-monitor-symbolic", "page:system"),
+    "keys": ("Shortcuts", "input-keyboard-symbolic", f"{HS}/keyhelp.sh"),
+    "talk": ("Talk", "audio-input-microphone-symbolic", f"{LB}/ai-chat --listen"),
+    "ocr": ("Copy text", "insert-text-symbolic", f"{LB}/ai-ocr copy"),
+    "color": ("Pick colour", "color-select-symbolic", "hyprpicker -a"),
+    "tasks": ("Agent tasks", "system-run-symbolic", "page:tasks"),
+    "services": ("Services", "network-server-symbolic", "page:services"),
+    "remote": ("Remote", "network-workgroup-symbolic", "page:remote"),
+    "calendar": ("Calendar", "x-office-calendar-symbolic", "page:calendar"),
+}
+CC_DEFAULT = {"tiles": list(CC_TILES), "shortcuts": [k for k in CC_SHORTCUTS if k not in ("sound", "system")][:12]}
+
+def cc_layout(saved):
+    """What shows, in order. Anything unknown, repeated or damaged in the saved file is ignored; a missing part = the default."""
+    out = {}
+    for part, known in (("tiles", CC_TILES), ("shortcuts", CC_SHORTCUTS)):
+        keys = saved.get(part) if isinstance(saved, dict) else None
+        out[part] = list(dict.fromkeys(k for k in keys if isinstance(k, str) and k in known)) if isinstance(keys, list) else list(CC_DEFAULT[part])
+    return out
+
+def cc_installed(cmd):
+    import shutil
+    return cmd.startswith("page:") or shutil.which(os.path.expanduser(cmd.split()[0])) is not None
+
+def parse_volume(text):
+    """wpctl get-volume → (percent, muted), None without a device."""
+    w = text.split()
+    try: return round(float(w[1]) * 100), "[MUTED]" in w
+    except (IndexError, ValueError): return None
+
+def cc_tiles_state(o):
+    """Query output → {tile: (on, the line under its name)}."""
+    wifi, bt = o["wifi"].strip() == "enabled", "Powered: yes" in o["bt"]
+    ssid = next((l.rsplit(":", 1)[0].replace("\\:", ":") for l in o["net"].splitlines() if l.endswith(":802-11-wireless")), "")
+    devs = [l.split(" ", 2)[2] for l in o["bt_dev"].splitlines() if l.startswith("Device ") and l.count(" ") >= 2]
+    mic, n = parse_volume(o["mic"]), len(devs)
+    try: prof = json.loads(o["profile"])
+    except ValueError: prof = {}
+    word = lambda on: "On" if on else "Off"
+    dnd, night, awake, pad = o["dnd"].strip() == "true", bool(o["night"].strip()), o["awake"].strip() == "on", o["tablet"].strip() == "on"
+    return {"wifi": (wifi, (ssid or "Not connected") if wifi else "Off"),
+            "bt": (bt, (devs[0] if n == 1 else f"{n} devices" if n else "On") if bt else "Off"),
+            "dnd": (dnd, word(dnd)), "night": (night, word(night)), "awake": (awake, word(awake)), "tablet": (pad, word(pad)),
+            "mic": (bool(mic and not mic[1]), "No microphone" if not mic else "Muted" if mic[1] else "On"),
+            "profile": (prof.get("name", "auto") != "auto", prof.get("label", "Automatic"))}
+
+def cc_vitals():
+    """[(value, name, worrying?, where a click goes)]"""
+    import psutil
+    mem, disk, bat = psutil.virtual_memory().percent, psutil.disk_usage(str(HOME)), psutil.sensors_battery()
+    cpu = psutil.cpu_percent(interval=0.2)
+    v = [(f"{cpu:.0f}%", "CPU", cpu >= 85, "system"), (f"{mem:.0f}%", "Memory", mem >= 90, "system"),
+         (human_bytes(disk.free), "Free disk", disk.percent >= 92, "storage")]
+    if bat: v.append((f"{bat.percent:.0f}%", "Charging" if bat.power_plugged else "Battery", bat.percent <= 25 and not bat.power_plugged, "battery"))
+    return v
+
+class CCTile(Gtk.Box):
+    """Round icon + name + live detail. `more` adds an arrow that opens the page behind it."""
+    def __init__(self, name, icon, on_click, more=None, toggles=True):
+        super().__init__(css_classes=["cc-tile"], hexpand=True)
+        box = Gtk.Box(spacing=9)
+        box.append(Gtk.Image(icon_name=icon, css_classes=["cc-dot"], valign=Gtk.Align.CENTER))
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
+        text.append(Gtk.Label(label=name, xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["cc-name"]))
+        self.sub = Gtk.Label(label="…", xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=1, hexpand=True, css_classes=["cc-sub"])
+        text.append(self.sub); box.append(text)
+        self.btn = (Gtk.ToggleButton if toggles else Gtk.Button)(child=box, hexpand=True)
+        self.btn.connect("clicked", on_click); self.append(self.btn)
+        if more:
+            b = Gtk.Button(icon_name="go-next-symbolic", css_classes=["cc-more"], tooltip_text=f"{name} details")
+            b.connect("clicked", more); self.append(b)
+
+    def set(self, on, sub, cls="on"):
+        if isinstance(self.btn, Gtk.ToggleButton): self.btn.set_active(on)
+        self.sub.set_text(sub); self.btn.set_tooltip_text(sub if len(sub) > 14 else None)
+        (self.btn.add_css_class if on else self.btn.remove_css_class)(cls)
+
+class ControlPage(LivePage):
+    """Super+N: what needs you, switches with live state, sound, screen, power, music and your own shortcuts, on one page."""
+    def __init__(self, win):
+        super().__init__(win, "control"); self.sec = _secretary()
+        self.layout_ = cc_layout(self._read())
+        tools = Gtk.Box(spacing=2)
+        self.edit = Gtk.ToggleButton(icon_name="document-edit-symbolic", css_classes=["flat", "circular"], tooltip_text="Choose what shows here")
+        self.edit.connect("toggled", self._edit_mode); tools.append(self.edit)
+        for icon, tip, cmd in (("preferences-system-symbolic", "Settings", f"{HS}/settings.sh"), ("system-lock-screen-symbolic", "Lock", f"{HS}/lock.sh"),
+                               ("system-shutdown-symbolic", "Power menu", f"{HS}/power-menu.sh")):
+            b = Gtk.Button(icon_name=icon, css_classes=["flat", "circular"], tooltip_text=tip)
+            b.connect("clicked", lambda _b, c=cmd: self.launch(c)); tools.append(b)
+        self.append(header("Control center", tools))
+        self.stack = Gtk.Stack(vexpand=True); self.append(self.stack)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        top = Gtk.Box(spacing=8, homogeneous=True)
+        self.inbox = CCTile("Needs you", "mail-unread-symbolic", lambda *_: self.win.show_page("inbox", back="control"), toggles=False)
+        self.notes = CCTile("Notifications", "preferences-system-notifications-symbolic", lambda *_: self.launch("swaync-client -op -sw"), toggles=False)
+        top.append(self.inbox); top.append(self.notes); box.append(top)
+        self.tiles = Gtk.Grid(row_spacing=8, column_spacing=8, column_homogeneous=True); box.append(self.tiles)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["cc-card"]); box.append(card)
+        self.vol = self.slider("audio-volume-high-symbolic", "Volume", "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ {v}%",
+                               on_icon=lambda *_: self.act(f"{HS}/cc-toggle.sh sound flip"))
+        more = Gtk.Button(icon_name="go-next-symbolic", css_classes=["flat", "circular"], tooltip_text="Sound details: devices and apps")
+        more.connect("clicked", lambda *_: self.win.show_page("sound", back="control")); self.vol.row.append(more)
+        self.bright = self.slider("display-brightness-symbolic", "Brightness", "brightnessctl -q set {v}%", 2)
+        self.bright.row.append(Gtk.Box(width_request=34))          # lines up with the arrow above
+        card.append(self.vol.row); card.append(self.bright.row)
+        box.append(self.power_modes())
+        self.media = Gtk.Box(spacing=4, css_classes=["cc-card"], visible=False)
+        self.song = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END, css_classes=["cc-name"]); self.media.append(self.song)
+        for icon, tip, cmd in (("media-skip-backward-symbolic", "Previous", "previous"), ("media-playback-start-symbolic", "Play or pause", "play-pause"),
+                               ("media-skip-forward-symbolic", "Next", "next")):
+            b = Gtk.Button(icon_name=icon, tooltip_text=tip, css_classes=["flat", "circular"], valign=Gtk.Align.CENTER)
+            b.connect("clicked", lambda _b, c=cmd: self.act(f"playerctl {c}")); self.media.append(b)
+            if cmd == "play-pause": self.play = b
+        box.append(self.media)
+        self.shorts = Gtk.Grid(row_spacing=2, column_spacing=2, column_homogeneous=True); box.append(self.shorts)
+        self.vitals = Gtk.Box(spacing=2, homogeneous=True, css_classes=["cc-card"]); self._vital = []
+        box.append(self.vitals)
+        self.stack.add_named(scroller(box), "main")
+        self.editor = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14); self.stack.add_named(scroller(self.editor), "edit")
+        self._fill()
+
+    # ── what shows ──
+    def _read(self):
+        try: return json.loads(CC_LAYOUT.read_text())
+        except (OSError, ValueError): return None
+
+    def _save(self):
+        try: CC_LAYOUT.parent.mkdir(parents=True, exist_ok=True); CC_LAYOUT.write_text(json.dumps(self.layout_, indent=2) + "\n")
+        except OSError as e: self.win.toast(f"Couldn't save the layout: {e.strerror}")
+        self._fill(); self._fill_editor()
+
+    def _available(self, part):
+        return [k for k, v in (CC_TILES if part == "tiles" else CC_SHORTCUTS).items() if cc_installed(v[-1])]
+
+    def _fill(self):
+        for grid in (self.tiles, self.shorts): clear(grid)
+        self.tile = {}
+        have = self._available("tiles")
+        for i, k in enumerate(k for k in self.layout_["tiles"] if k in have):
+            name, icon, page, cmd = CC_TILES[k]
+            click = (lambda _b, c=cmd: self.launch(c)) if k == "profile" else (lambda b, k=k, c=cmd: self.switch(k, b.get_active(), c))
+            t = CCTile(name, icon, click, page and (lambda _b, p=page: self.win.show_page(p, back="control")), toggles=k != "profile")
+            self.tile[k] = t; self.tiles.attach(t, i % 2, i // 2, 1, 1)
+        have = self._available("shortcuts")
+        for i, k in enumerate(k for k in self.layout_["shortcuts"] if k in have):
+            name, icon, cmd = CC_SHORTCUTS[k]
+            b = shortcut_button(name, icon, lambda _b, c=cmd: self.win.show_page(c[5:], back="control") if c.startswith("page:") else self.launch(c))
+            self.shorts.attach(b, i % 4, i // 4, 1, 1)
+
+    def _edit_mode(self, b):
+        if b.get_active(): self._fill_editor()
+        self.stack.set_visible_child_name("edit" if b.get_active() else "main")
+        if not b.get_active(): self.reload()
+
+    def _fill_editor(self):
+        clear(self.editor)
+        for part, title, known in (("tiles", "Switches", CC_TILES), ("shortcuts", "Shortcuts", CC_SHORTCUTS)):
+            g, have, shown = Adw.PreferencesGroup(title=title), self._available(part), self.layout_[part]
+            for k in [k for k in shown if k in have] + [k for k in have if k not in shown]:
+                row = Adw.ActionRow(title=known[k][0]); row.add_prefix(Gtk.Image(icon_name=known[k][1]))
+                if k in shown:
+                    up = Gtk.Button(icon_name="go-up-symbolic", css_classes=["flat", "circular"], valign=Gtk.Align.CENTER, tooltip_text=f"Move {known[k][0]} up",
+                                    sensitive=shown.index(k) > 0)
+                    up.connect("clicked", lambda _b, p=part, k=k: self._move(p, k)); row.add_suffix(up)
+                sw = Gtk.Switch(active=k in shown, valign=Gtk.Align.CENTER)
+                sw.connect("notify::active", lambda s, _p, p=part, k=k: self._show(p, k, s.get_active())); row.add_suffix(sw); row.set_activatable_widget(sw)
+                g.add(row)
+            self.editor.append(g)
+        reset = Gtk.Button(label="Back to the original layout", css_classes=["flat"])
+        reset.connect("clicked", lambda *_: (setattr(self, "layout_", cc_layout(None)), GLib.idle_add(lambda: self._save() or False))); self.editor.append(reset)
+
+    def _move(self, part, k):
+        keys = self.layout_[part]; i = keys.index(k)
+        if i: keys[i - 1], keys[i] = keys[i], keys[i - 1]
+        GLib.idle_add(lambda: self._save() or False)          # after the click finishes: saving rebuilds the row that was clicked
+
+    def _show(self, part, k, on):
+        keys = self.layout_[part]
+        if on and k not in keys: keys.append(k)
+        elif not on and k in keys: keys.remove(k)
+        GLib.idle_add(lambda: self._save() or False)
+
+    def switch(self, key, on, cmd):
+        self.tile[key].set(on, "Turning on…" if on else "Turning off…"); self.act(cmd.format(v="on" if on else "off"))
+
+    def on_show(self):
+        self.edit.set_active(False); super().on_show()
+        if (t := self.tiles.get_first_child()): t.btn.grab_focus()
+
+    def reload(self):
+        if not self.edit.get_active(): super().reload()
+
+    def read(self): return query(CC_QUERIES), cc_vitals(), self.sec.inbox() if self.sec else {}
+
+    def render(self, data):
+        o, vitals, box = data
+        for k, (on, sub) in cc_tiles_state(o).items():
+            if k in self.tile: self.tile[k].set(on, sub)
+        waiting, news = len(box.get("needs", [])), len(box.get("done", [])) + len(box.get("messages", []))
+        self.inbox.set(bool(waiting), f"{waiting} waiting on you" if waiting else f"{news} new" if news else "All clear", "alert")
+        n = o["count"].strip(); n = int(n) if n.isdigit() else 0
+        self.notes.set(n > 0, f"{n} unread" if n else "None")
+        vol = parse_volume(o["vol"]); self.vol.row.set_visible(vol is not None)
+        if vol:
+            self.show_level(self.vol, *vol)
+        b = o["bright"].strip().split(",")
+        self.bright.row.set_visible(len(b) >= 4)
+        if len(b) >= 4: self.bright.set_value(int(b[3].rstrip("%"))); self.bright.pct.set_text(b[3])
+        self.set_power(o["power"])
+        state, title, artist = (o["media"].strip("\n").split("\n")[0].split("\t") + ["", "", ""])[:3]
+        self.media.set_visible(state in ("Playing", "Paused"))
+        self.song.set_text(" · ".join(x for x in (title, artist) if x) or "Unknown track"); self.song.set_tooltip_text(self.song.get_text())
+        self.play.set_icon_name("media-playback-pause-symbolic" if state == "Playing" else "media-playback-start-symbolic")
+        if len(vitals) != len(self._vital):
+            clear(self.vitals)
+            self._vital = []
+            for *_, to in vitals:
+                btn = Gtk.Button(css_classes=["flat"]); v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); val, name = Gtk.Label(css_classes=["cc-vital"]), Gtk.Label(css_classes=["cc-sub"])
+                v.append(val); v.append(name); btn.set_child(v); self.vitals.append(btn); self._vital.append((val, name))
+                btn.connect("clicked", lambda _b, to=to: self.win.show_page(to, back="control"))
+        for (val, name), (text, label, bad, _to) in zip(self._vital, vitals):
+            val.set_text(text); name.set_text(label); (val.add_css_class if bad else val.remove_css_class)("warning")
+        return False
+
+
+# ───────────────────────── Sound (PipeWire) ─────────────────────────
+def parse_audio(objs):
+    """pw-dump → {"out": [...], "in": [...], "apps": [...]}; each {id, name, vol (as wpctl shows it), mute, default}. Outputs with
+    nothing plugged in are left out."""
+    info = {o["id"]: o.get("info") or {} for o in objs}
+    default = {m.get("key"): (m.get("value") or {}).get("name") for o in objs for m in o.get("metadata") or [] if str(m.get("key", "")).startswith("default.audio.")}
+    out = {"out": [], "in": [], "apps": []}
+    for i, n in info.items():
+        p = n.get("props") or {}; kind = {"Audio/Sink": "out", "Audio/Source": "in", "Stream/Output/Audio": "apps"}.get(p.get("media.class"))
+        if not kind: continue
+        v = next((x for x in (n.get("params") or {}).get("Props", []) if x.get("channelVolumes")), {})
+        is_default = p.get("node.name") == default.get("default.audio.sink" if kind == "out" else "default.audio.source")
+        if kind != "apps" and not is_default:
+            routes = [r for r in ((info.get(p.get("device.id")) or {}).get("params") or {}).get("EnumRoute", []) if p.get("card.profile.device") in (r.get("devices") or [])]
+            if routes and all(r.get("available") == "no" for r in routes): continue
+        name = (p.get("application.name") or p.get("node.name")) if kind == "apps" else (p.get("node.nick") or p.get("node.description") or p.get("node.name"))
+        if kind == "apps" and p.get("media.name") and p["media.name"] not in ("Playback", "playback", "audio-src", name): name += f" · {p['media.name']}"
+        out[kind].append({"id": i, "name": name or "Unknown", "vol": round(100 * max(v.get("channelVolumes") or [0]) ** (1 / 3)), "mute": bool(v.get("mute")),
+                          "default": kind != "apps" and is_default})
+    return out
+
+class SoundPage(LivePage):
+    """Where sound goes and comes from, how loud, and a volume for each app that is playing."""
+    EVERY = 2
+    def __init__(self, win):
+        super().__init__(win, "sound"); self._shape = None
+        self.append(header("Sound")); self.stack = Gtk.Stack(vexpand=True); self.append(self.stack)
+        self.stack.add_named(status("audio-volume-muted-symbolic", "No sound system", "PipeWire isn't answering."), "none")
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14); self.stack.add_named(scroller(self.box), "main")
+        self.append(footer_button("Sound settings…", [os.path.expanduser(f"{HS}/settings.sh"), "sound"], win))
+
+    def read(self):
+        return parse_audio(json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout or "[]"))
+
+    def render(self, a):
+        if not (a["out"] or a["in"]): self.stack.set_visible_child_name("none"); return
+        shape = [[(d["id"], d["name"], d["default"]) for d in a[k]] for k in ("out", "in", "apps")]
+        if shape != self._shape: self._shape = shape; self._build(a)      # rebuild only when devices or apps change, so a drag isn't interrupted
+        for k, devs in a.items():
+            for d in devs:
+                if d["id"] in self._levels:
+                    mic = k == "in"
+                    self.show_level(self._levels[d["id"]], d["vol"], d["mute"], *(("audio-input-microphone-symbolic", "microphone-sensitivity-muted-symbolic") if mic else ()))
+        self.stack.set_visible_child_name("main")
+
+    def _build(self, a):
+        clear(self.box); self._levels = {}
+        for k, title, none in (("out", "Output", "No speakers or headphones"), ("in", "Microphone", "No microphone")):
+            g = Adw.PreferencesGroup(title=title); self.box.append(g); first = None
+            if not a[k]: g.add(Adw.ActionRow(title=none))
+            for d in a[k]:
+                row = Adw.ActionRow(title=GLib.markup_escape_text(d["name"]))
+                if len(a[k]) == 1: g.add(row); continue                   # nothing to choose between
+                c = Gtk.CheckButton(active=d["default"], valign=Gtk.Align.CENTER, tooltip_text=f"Use {d['name']}")
+                if first: c.set_group(first)
+                first = first or c
+                c.connect("toggled", lambda b, i=d["id"]: b.get_active() and self.act(f"wpctl set-default {i}"))
+                row.add_prefix(c); row.set_activatable_widget(c); g.add(row)
+            if (cur := next((d for d in a[k] if d["default"]), None)): self.box.append(self._level(cur, title))
+        g = Gtk.Label(label="Apps playing" if a["apps"] else "No app is playing sound", xalign=0, css_classes=["heading"]); self.box.append(g)
+        for d in a["apps"]:
+            card = self._level(d, d["name"]); card.prepend(Gtk.Label(label=d["name"], xalign=0, margin_start=8, ellipsize=Pango.EllipsizeMode.END, css_classes=["cc-name"])); self.box.append(card)
+
+    def _level(self, d, name):
+        i = d["id"]; s = self.slider("audio-volume-high-symbolic", f"{name} volume", f"wpctl set-volume -l 1.0 {i} {{v}}%", on_icon=lambda *_: self.act(f"wpctl set-mute {i} toggle"))
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["cc-card"]); card.append(s.row); self._levels[i] = s; return card
+
+
+# ───────────────────────── System: what's using the laptop ─────────────────────────
+def _adapt():
+    import importlib.util
+    for p in (HOME / ".local/share/local-ai/system-adapt.py", Path(__file__).resolve().parents[1] / "ai/system-adapt.py"):
+        if p.exists():
+            spec = importlib.util.spec_from_file_location("system_adapt", p); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    return None
+
+def gpu_state(pci=Path("/sys/bus/pci/devices")):
+    """(percent or None, text) for the NVIDIA GPU, None without one. Never wakes a sleeping GPU: that alone costs battery."""
+    for d in pci.glob("*"):
+        try:
+            if (d / "vendor").read_text().strip() != "0x10de" or not (d / "class").read_text().startswith("0x03"): continue
+            if (d / "power/runtime_status").read_text().strip() != "active": return None, "Asleep, saving power"
+        except OSError: continue
+        try:
+            use, temp, used, total = (float(x) for x in subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total",
+                "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=4).stdout.split(","))
+            return use, f"{use:.0f}% · {temp:.0f}° · {used / 1024:.1f} of {total / 1024:.0f} GB"
+        except (OSError, ValueError, subprocess.TimeoutExpired): return None, "On, but not answering"
+    return None
+
+def fan_state(root=Path("/sys/class/hwmon")):
+    """{"rpm": [...], "full", "switch": the firmware has the switch, "can": you may use it}; None without fan sensors. HP laptops first."""
+    best = None
+    for d in root.glob("hwmon*"):
+        try:
+            rpm = [int(f.read_text()) for f in sorted(d.glob("fan*_input"))]; hp = (d / "name").read_text().strip() == "hp"; sw = d / "pwm1_enable"
+            if rpm and (hp or not best): best = {"rpm": rpm, "full": hp and sw.exists() and sw.read_text().strip() == "0", "switch": hp and sw.exists(), "can": hp and os.access(sw, os.W_OK)}
+            if rpm and hp: break
+        except (OSError, ValueError): continue
+    return best
+
+class SystemPage(LivePage):
+    """CPU, memory, GPU and disk now, and the apps using the most, each with a Close button."""
+    def __init__(self, win):
+        super().__init__(win, "system"); self.adapt, self._rows, self._apps = _adapt(), [], None
+        self.append(header("System"))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14); self.append(scroller(box)); self.meters = {}
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["cc-card"]); box.append(card)
+        for name in ("Processor", "Memory", "Graphics", "Disk"):
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, margin_top=4, margin_bottom=4); top = Gtk.Box()
+            top.append(Gtk.Label(label=name, xalign=0, hexpand=True, css_classes=["cc-name"])); text = Gtk.Label(label="…", css_classes=["cc-pct"]); top.append(text)
+            bar = Gtk.ProgressBar(css_classes=["meter"]); v.append(top); v.append(bar); card.append(v); self.meters[name] = (v, text, bar)
+        self.fans = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["cc-card"], visible=False); box.append(self.fans)
+        top = Gtk.Box(); top.append(Gtk.Label(label="Fans", xalign=0, hexpand=True, css_classes=["cc-name"])); self.rpm = Gtk.Label(css_classes=["cc-pct"]); top.append(self.rpm); self.fans.append(top)
+        self.fan_modes = Gtk.Box(css_classes=["linked", "cc-power"], homogeneous=True); self.fans.append(self.fan_modes); self.fan_btn = {}
+        for mode, name in (("auto", "Automatic"), ("full", "Full speed")):
+            b = self.fan_btn[mode] = Gtk.ToggleButton(label=name); b.connect("clicked", lambda _b, m=mode: self.act(f"{HS}/fans.sh {m}")); self.fan_modes.append(b)
+        self.fan_setup = Gtk.Button(label="Set up switching (copies a command)", css_classes=["flat"], visible=False, tooltip_text="Run it once in a terminal; then choose automatic or full speed here")
+        self.fan_setup.connect("clicked", lambda *_: (self.get_clipboard().set("bash ~/KadaOS/scripts/phase19-fans.sh"), self.win.toast("Copied: paste it in a terminal"))); self.fans.append(self.fan_setup)
+        self.group = Adw.PreferencesGroup(title="Using the most memory"); box.append(self.group)
+        self.append(footer_button("Every process…", ["kitty", "--class", "kitty-scratch", "-e", "btop"], win))
+
+    def read(self):
+        import psutil
+        cpu, m, sw, d = psutil.cpu_percent(interval=0.4), psutil.virtual_memory(), psutil.swap_memory(), psutil.disk_usage(str(HOME))
+        temp = max((t.current for ts in psutil.sensors_temperatures().values() for t in ts if t.current), default=0)
+        gb = lambda n: f"{n / 2**30:.1f}"
+        meters = {"Processor": (cpu, f"{cpu:.0f}%" + (f" · {temp:.0f}°" if temp else ""), cpu >= 85 or temp >= 88),
+                  "Memory": (m.percent, f"{gb(m.total - m.available)} of {gb(m.total)} GB" + (f" · swap {gb(sw.used)}" if sw.used > 2**28 else ""), m.percent >= 85),
+                  "Graphics": None, "Disk": (d.percent, f"{human_bytes(d.free)} free of {human_bytes(d.total)}", d.percent >= 92)}
+        if (g := gpu_state()): meters["Graphics"] = (g[0] or 0, g[1], False)
+        return meters, fan_state(), [a for a in self.adapt.biggest_apps() if a[2] > 50e6][:7] if hasattr(self.adapt, "biggest_apps") else []
+
+    def render(self, data):
+        meters, fans, apps = data
+        self.fans.set_visible(bool(fans))
+        if fans:
+            self.rpm.set_text(" · ".join(f"{r:,} rpm" if r else "stopped" for r in fans["rpm"]))
+            for m, b in self.fan_btn.items(): b.set_active((m == "full") == fans["full"])
+            self.fan_modes.set_visible(fans["can"]); self.fan_setup.set_visible(fans["switch"] and not fans["can"])
+        for name, v in meters.items():
+            row, text, bar = self.meters[name]; row.set_visible(v is not None)
+            if v: text.set_text(v[1]); bar.set_fraction(min(1, v[0] / 100)); (bar.add_css_class if v[2] else bar.remove_css_class)("high")
+        if [a[0] for a in apps] != self._apps:
+            self._apps = [a[0] for a in apps]
+            for r in self._rows: self.group.remove(r)
+            self._rows = []
+            for unit, name, _ in apps:
+                row = Adw.ActionRow(title=GLib.markup_escape_text(name[:1].upper() + name[1:])); row.size = Gtk.Label(css_classes=["cc-pct"]); row.add_suffix(row.size)
+                b = Gtk.Button(label="Close", valign=Gtk.Align.CENTER, css_classes=["flat"]); b.connect("clicked", lambda _b, u=unit, n=name: self.close_app(u, n))
+                row.add_suffix(b); self.group.add(row); self._rows.append(row)
+        for row, (_, _, size) in zip(self._rows, apps): row.size.set_text(human_bytes(size))
+        self.group.set_visible(bool(apps))
+
+    def close_app(self, unit, name):
+        d = Adw.AlertDialog(heading=f"Close {name}?", body="Everything running in it stops. Save your work there first.")
+        d.add_response("cancel", "Cancel"); d.add_response("ok", "Close it"); d.set_response_appearance("ok", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.set_default_response("cancel"); d.set_close_response("cancel")
+        d.connect("response", lambda _d, r: r == "ok" and self.act(["systemctl", "--user", "stop", "--", unit], 100)); self.win.ask(d)
+
+
+# ───────────────────────── Assistant and agents ─────────────────────────
+AI_TOOLS = (("Open chat", "chat-message-new-symbolic", f"{LB}/ai-chat"), ("Talk", "audio-input-microphone-symbolic", f"{LB}/ai-chat --listen"),
+            ("Dictate", "input-keyboard-symbolic", f"{LB}/ai-dictate toggle"), ("Find files", "system-search-symbolic", f"{LB}/ai-search"),
+            ("Selection", "edit-select-all-symbolic", f"{LB}/ai-menu"), ("Copy text", "insert-text-symbolic", f"{LB}/ai-ocr copy"),
+            ("Ask screen", "camera-photo-symbolic", f"{LB}/ai-ocr ask"), ("New agent", "utilities-terminal-symbolic", f"{LB}/agent-menu"))
+AGENT_LOOK = {"needs": ("dialog-question-symbolic", "warning", "Needs you"), "working": ("system-run-symbolic", "accent", "Working"),
+              "done": ("object-select-symbolic", "success", "Finished"), "seen": ("utilities-terminal-symbolic", "dim-label", "Idle")}
+
+def ai_state(text, wanted):
+    """(state, line) from Ollama's /api/ps: off, asleep or loaded."""
+    try: models = json.loads(text)["models"]
+    except (ValueError, KeyError, TypeError): return "off", "The local AI server isn't running"
+    if not models: return "asleep", f"{wanted or 'The model'} is asleep · wakes in a few seconds when you ask"
+    return "loaded", " · ".join(f"{m['name']}, {m.get('size_vram', 0) / 2**30:.1f} GB on the GPU" for m in models)
+
+class AssistantPage(LivePage):
+    """Ask, the AI tools in one place, the model's state, and every coding agent with a jump to its window."""
+    def __init__(self, win):
+        super().__init__(win, "assistant"); self.sec, self.state = _secretary(), None
+        self.append(header("Assistant"))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12); self.append(scroller(box))
+        self.ask = Gtk.Entry(placeholder_text="Ask anything, or say what to do", margin_top=2, secondary_icon_name="go-next-symbolic", secondary_icon_tooltip_text="Ask")
+        self.ask.connect("activate", self._ask); self.ask.connect("icon-press", self._ask); box.append(self.ask)
+        grid = Gtk.Grid(row_spacing=2, column_spacing=2, column_homogeneous=True); box.append(grid)
+        for i, (name, icon, cmd) in enumerate(t for t in AI_TOOLS if cc_installed(t[2])):
+            grid.attach(shortcut_button(name, icon, lambda _b, c=cmd: self.launch(c)), i % 4, i // 4, 1, 1)
+        g = Adw.PreferencesGroup(title="Local model", description="Private and free: it runs on this laptop."); box.append(g)
+        self.model = Adw.ActionRow(title="…", subtitle_lines=2); self.btn = Gtk.Button(valign=Gtk.Align.CENTER, visible=False)
+        self.btn.connect("clicked", self._model); self.model.add_suffix(self.btn); g.add(self.model)
+        self.agents = Adw.PreferencesGroup(title="Coding agents"); box.append(self.agents); self._rows, self._shown = [], None
+
+    def on_show(self): super().on_show(); self.ask.grab_focus()
+
+    def _ask(self, *_):
+        q = self.ask.get_text().strip()
+        if q: self.ask.set_text(""); self.launch(f"{LB}/ai-chat --ask {shlex.quote(q)}")
+
+    def read(self):
+        try: wanted = json.loads((HOME / ".config/local-ai/config.json").read_text()).get("model", "")
+        except (OSError, ValueError): wanted = ""
+        return ai_state(query({"ps": "curl -s --max-time 2 127.0.0.1:11434/api/ps"})["ps"], wanted), self.sec.agents() if self.sec else {}
+
+    def render(self, data):
+        (self.state, line), agents = data
+        self.model.set_title({"off": "Off", "asleep": "Ready", "loaded": "Awake"}[self.state]); self.model.set_subtitle(GLib.markup_escape_text(line))
+        self.btn.set_label({"off": "Start", "asleep": "", "loaded": "Free the GPU"}[self.state]); self.btn.set_visible(self.state != "asleep")
+        es = sorted(agents.values(), key=lambda e: (list(AGENT_LOOK).index(e.get("state")) if e.get("state") in AGENT_LOOK else 9, -e.get("since", 0)))[:8]
+        shown = [(e.get("agent"), e.get("proj"), e.get("state"), e.get("summary"), int((time.time() - e.get("since", 0)) // 60)) for e in es]
+        if shown == self._shown: return
+        self._shown = shown
+        for r in self._rows: self.agents.remove(r)
+        self._rows = []
+        for e in es:
+            icon, cls, word = AGENT_LOOK.get(e.get("state"), AGENT_LOOK["seen"])
+            row = Adw.ActionRow(title=GLib.markup_escape_text(f"{str(e.get('agent', 'agent')).title()} · {e.get('proj', '')}"), title_lines=1, subtitle_lines=2,
+                                subtitle=GLib.markup_escape_text(" · ".join(x for x in (word, ago(e.get("since", 0)), (e.get("summary") or "")[:90]) if x)))
+            row.add_prefix(Gtk.Image(icon_name=icon, css_classes=[cls]))
+            if e.get("address"):
+                row.add_suffix(Gtk.Image(icon_name="go-next-symbolic")); row.set_activatable(True)
+                row.connect("activated", lambda _r, a=e["address"]: (self.win.hide_panel(), subprocess.Popen(["hyprctl", "dispatch", "focuswindow", f"address:{a}"], stdout=subprocess.DEVNULL)))
+            self._rows.append(row); self.agents.add(row)
+        if not es: row = Adw.ActionRow(title="No agents running", subtitle="Start Claude, Codex or another with New agent"); self._rows.append(row); self.agents.add(row)
+
+    def _model(self, *_):
+        self.act("systemctl --user start ollama-local" if self.state == "off" else f"{LB}/ai-status unload")
 
 
 class Panel(Adw.ApplicationWindow):
@@ -2126,49 +3021,74 @@ class Panel(Adw.ApplicationWindow):
         self.toasts = Adw.ToastOverlay(); self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
         # each page is built the first time it's opened (then kept for instant reopen): no NM / BlueZ / clipboard work
         # for pages you never use
-        self.pages, self.page_types = {}, {"wifi": WifiPage, "bluetooth": BluetoothPage, "clipboard": ClipboardPage,
+        self.pages, self.page_types = {}, {"control": ControlPage, "sound": SoundPage, "system": SystemPage, "assistant": AssistantPage, "wifi": WifiPage, "bluetooth": BluetoothPage, "clipboard": ClipboardPage,
                                            "calendar": CalendarPage, "inbox": InboxPage, "remote": RemotePage,
                                            "phone": PhonePage, "storage": StoragePage,
                                            "security": SecurityPage, "battery": BatteryPage,
                                            "projects": ProjectsPage, "services": ServicesPage, "tasks": TasksPage}
-        self.toasts.set_child(self.stack); self.set_content(self.toasts)
+        self.back_to = None                                    # set when a page was opened from the control center
+        self.back_bar = Gtk.Button(css_classes=["flat"], halign=Gtk.Align.START, margin_start=10, margin_top=8, visible=False)
+        self.back_bar.set_child(Adw.ButtonContent(icon_name="go-previous-symbolic", label="Control center"))
+        self.back_bar.connect("clicked", lambda *_: self.show_page(self.back_to))
+        self.stack.set_vexpand(True); outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); outer.append(self.back_bar); outer.append(self.stack)
+        self.toasts.set_child(outer); self.set_content(self.toasts)
         key = Gtk.EventControllerKey(); key.connect("key-pressed", lambda _c, k, *_: k == Gdk.KEY_Escape and (self.escape() or True))
         self.add_controller(key)
         self.connect("notify::is-active", self._focus)
         self.connect("close-request", lambda *_: (self.hide_panel(), True)[1])
 
     def _focus(self, *_):
-        if os.environ.get("MYOS_PANEL_NOHIDE") or getattr(self, "keep_open", False):
+        if os.environ.get("MYOS_PANEL_NOHIDE"):
             return
         if not self.is_active() and self.is_visible() and time.time() - self.shown_at > 0.4 and not self.get_visible_dialog():
             self.hide_panel()
 
-    def show_page(self, name):
+    def show_page(self, name, back=None):
         if self.is_visible() and self.page == name: self.hide_panel(); return
         if name not in self.pages:
             self.pages[name] = self.page_types[name](self); self.stack.add_named(self.pages[name], name)
+        self.back_to = back; self.back_bar.set_visible(bool(back))
         self.page = name; self.stack.set_visible_child_name(name); self.shown_at = time.time()
-        self.set_default_size(W, 640 if name in ("calendar", "inbox", "remote", "phone", "storage", "security", "battery", "projects", "services", "tasks") else H)
+        room = min((m.get_geometry().height for m in Gdk.Display.get_default().get_monitors()), default=900) - 60   # under the bar
+        self.set_default_size(W, min(816, room) if name == "control" or back else min(700, room) if name in ("sound", "system", "assistant", "calendar", "battery") else 640 if name in ("inbox", "remote", "phone", "storage", "security", "battery", "projects", "services", "tasks") else H)
         self.present(); self.pages[name].on_show()
         GLib.timeout_add(60, self._place)
 
     def _place(self):
-        try:
-            mon = next(m for m in json.loads(subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True).stdout) if m["focused"])
+        def work():
+            mon = next((m for m in json.loads(subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True, timeout=3).stdout or "[]") if m["focused"]), None)
+            if not mon: return
             x, y = panel_origin(mon, W)
-            subprocess.run(["hyprctl", "dispatch", "movewindowpixel", f"exact {x} {y},class:^(org\\.myos\\.Panel)$"], capture_output=True)
-        except Exception: pass
-        return False
+            subprocess.run(["hyprctl", "dispatch", "movewindowpixel", f"exact {x} {y},class:^(org\\.myos\\.Panel)$"], capture_output=True, timeout=3)
+        in_background(self, None, work); return False
 
     def escape(self):
         rp = self.pages.get("remote")       # inside Remote's sub-views (find / add / setup) Esc steps back first
         if self.page == "remote" and rp and rp.back.get_visible(): rp.step_back()
+        elif self.page == "control" and self.pages["control"].edit.get_active(): self.pages["control"].edit.set_active(False)
+        elif self.back_to: self.show_page(self.back_to)
         else: self.hide_panel()
 
     def hide_panel(self): self.set_visible(False)
+
+    def ask(self, dlg):
+        """Show a question inside the panel. GTK puts it in a separate window when this one has a fixed size, and that window ends up
+        behind the panel, which is pinned and keeps the keyboard: it looks frozen. So: resizable just while GTK decides."""
+        self.set_resizable(True); dlg.present(self); self.set_resizable(False)
+
+    def pick_files(self, title, then):
+        """Choose files (a separate window, so the panel steps aside), come back, then(paths)."""
+        page, back = self.page, self.back_to; self.hide_panel()
+        dlg = Gtk.FileDialog(title=title)
+        def done(d, res):
+            try: files = [f.get_path() for f in d.open_multiple_finish(res) if f.get_path()]
+            except GLib.Error: files = []
+            if not self.is_visible(): self.show_page(page, back)
+            if files: then(files)
+        dlg.open_multiple(None, None, done)
     def toast(self, msg): self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(msg), timeout=4))
 
-PAGES = ("wifi", "bluetooth", "clipboard", "calendar", "inbox", "remote", "phone", "storage", "security", "battery", "projects", "services", "tasks")
+PAGES = ("control", "sound", "system", "assistant", "wifi", "bluetooth", "clipboard", "calendar", "inbox", "remote", "phone", "storage", "security", "battery", "projects", "services", "tasks")
 
 class App(Adw.Application):
     def __init__(self):
@@ -2191,4 +3111,4 @@ class App(Adw.Application):
         self.win.show_page(page)
 
 if __name__ == "__main__":
-    sys.exit(App().run(sys.argv))
+    import gpu; sys.exit(gpu.integrated(App()).run(sys.argv))

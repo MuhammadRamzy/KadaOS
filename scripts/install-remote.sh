@@ -17,9 +17,7 @@ if [ "${1:-}" = "--uninstall" ]; then
   sed -i '/^fpath=(~\/.local\/share\/zsh\/site-functions $fpath)  # board$/d' "$HOME/.zshrc" 2>/dev/null || true
   sed -i '/^sftp:\/\/.* · /d' "$HOME/.config/gtk-3.0/bookmarks" 2>/dev/null || true
   for c in "Board USB (shared)" "Board Ethernet (shared)" "Board hotspot"; do nmcli con delete "$c" >/dev/null 2>&1 || true; done
-  [ -f "$HOME/.config/Code/User/settings.json.board-backup" ] && \
-    cp "$HOME/.config/Code/User/settings.json.board-backup" "$HOME/.config/Code/User/settings.json"
-  echo "board removed. Kept: ~/.ssh keys + known_hosts, ~/.config/myos/devices.toml, ~/Embedded. The Include line in ~/.ssh/config is harmless."
+  echo "board removed. Kept: ~/.ssh keys + known_hosts, ~/.config/myos/devices.toml, ~/Embedded. VS Code keeps its remote.SSH settings (as they were before board: settings.json.board-backup). The Include line in ~/.ssh/config is harmless."
   exit 0
 fi
 

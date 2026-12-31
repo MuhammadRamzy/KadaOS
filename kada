@@ -26,7 +26,9 @@ ITEMS=(
   "remote|Remote devices|SSH boards, serial console, Raspberry Pis and microcontrollers, who's on my network|phase12-embedded|0.1 GB|3 min|base"
   "phone|Phone link|Android: files and links both ways, clipboard, find my phone, alerts anywhere|phase13-phone|0.2 GB|3 min|desktop"
   "ros|Robotics|ROS 2 Lyrical + an isolated Space ROS image|phase9-ros|3 GB|20 min|base"
+  "space|Space|satellite passes, Gpredict, GNU Radio, SatDump, and offline telemetry decoding|phase18-space|~1 GB|5 min|"
   "brand|Boot & login look|the KadaOS mark on the boot screen and the login screen (undo: phase17-brand.sh undo)|phase17-brand|tiny|2 min|desktop"
+  "fans|Fan switch|HP laptops only: switch between automatic and full fan speed without a password (undo: phase19-fans.sh remove)|phase19-fans|tiny|1 min|desktop"
   "usbguard|USB guard|new USB devices stay blocked until you allow them (be at the laptop; asks you to plug things in)|phase16-usbguard|tiny|2 min|desktop"
 )
 ORDERS=(
@@ -36,7 +38,7 @@ ORDERS=(
   "porotta|Porotta Special|the developer kit and the coding agents|base desktop secrets dev agents"
   "pazhampori|Pazhampori|the crowd favourite: the local AI layer (assistant, dictation, OCR, search)|base desktop dev ai"
   "omelette|Omelette, made to order|remote devices, embedded boards and the phone link|base desktop remote phone"
-  "sadhya|Full Sadhya|the feast: everything on the menu (USB guard stays à la carte: it needs you at the laptop)|base desktop secrets trust dev agents security ai remote phone ros brand"
+  "sadhya|Full Sadhya|the feast: everything on the menu (Space and USB guard stay à la carte)|base desktop secrets trust dev agents security ai remote phone ros brand"
 )
 
 field() { local IFS='|' parts; read -r -a parts <<<"$1"; echo "${parts[$2]:-}"; }
@@ -74,7 +76,7 @@ mode=menu; sel=""; dry=0; yes=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --order) o="$(order "${2:-}")"; [ -n "$o" ] || { echo "No such order: ${2:-}. ./kada --list"; exit 2; }; sel="$(field "$o" 3)"; mode=run; shift 2;;
-    --items) sel="${2//,/ }"; for i in $sel; do [ -n "$(item "$i")" ] || { echo "No such item: $i. ./kada --list"; exit 2; }; done; mode=run; shift 2;;
+    --items) [ -n "${2:-}" ] || { echo "Which items? ./kada --items desktop,dev   (./kada --list)"; exit 2; }; sel="${2//,/ }"; for i in $sel; do [ -n "$(item "$i")" ] || { echo "No such item: $i. ./kada --list"; exit 2; }; done; mode=run; shift 2;;
     --list) board; exit 0;;
     --dry-run) dry=1; shift;;
     --yes|-y) yes=1; shift;;
@@ -138,6 +140,7 @@ sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a >>"$ROOT/setup.log" 2>&1
 
 # ── cooking ─────────────────────────────────────────────────────────────────────────────────────────────────────
 ok=(); bad=(); start=$(date +%s)
+KADA_MISSING="$(mktemp)"; export KADA_MISSING
 for id in $steps; do
   x="$(item "$id")"; echo; echo "━━ $(field "$x" 1) ━━"
   fine=1
@@ -152,6 +155,8 @@ bash "$S/postflight.sh" >/dev/null 2>&1 || true
 echo; echo "━━ Served in $(( ($(date +%s) - start) / 60 )) min ━━"
 for o in "${ok[@]}"; do echo "  ✓ $o"; done
 for b in "${bad[@]}"; do echo "  ✗ $b (details in setup.log; run ./kada --items again, it picks up where it stopped)"; done
+[ -s "$KADA_MISSING" ] && echo "  ! Packages Ubuntu couldn't install: $(sort -u "$KADA_MISSING" | tr '\n' ' ')(details in setup.log)"
+rm -f "$KADA_MISSING"
 cat <<'EOF'
 
 Next:

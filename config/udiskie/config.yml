@@ -1,0 +1,3 @@
+# Explains a drive that can't be mounted and offers a repair (config/desktop/bin/drive)
+program_options:
+  event_hook: sh -c '"$HOME/.local/bin/drive" event "$1" "$2"' _ {event} {device_file}

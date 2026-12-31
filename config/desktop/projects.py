@@ -6,15 +6,15 @@
   projects --json        the same as data (the Projects panel uses it; add --gh for GitHub)
   projects open PATH     VS Code + a terminal in that folder, on an empty workspace
 
-Repos: each folder in ~/Projects that has .git, plus this setup's repo. More roots: PROJECTS_ROOTS=dir1:dir2.
+Repos: folders with .git in ~/Projects, ~/work and ~/Workspaces, up to two levels down, plus this setup's repo. More roots: PROJECTS_ROOTS=dir1:dir2.
 Read-only: it runs git status/log/rev-list and `gh pr list` / `gh run list`, nothing that changes a repo.
 """
-import json, os, shutil, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HOME = Path.home()
-ROOTS = [Path(p).expanduser() for p in (os.environ.get("PROJECTS_ROOTS") or str(HOME / "Projects")).split(":") if p]
+ROOTS = [Path(p).expanduser() for p in (os.environ.get("PROJECTS_ROOTS") or ":".join(str(HOME / d) for d in ("Projects", "work", "Workspaces"))).split(":") if p]
 EXTRA = [HOME / "KadaOS"]
 CACHE = HOME / ".cache/myos/projects-gh.json"
 GH_TTL = 600
@@ -27,7 +27,7 @@ def run(args, cwd=None, timeout=10):
 
 def repos():
     seen, out = set(), []
-    for d in [c for r in ROOTS if r.is_dir() for c in sorted(r.iterdir())] + EXTRA:
+    for d in [g.parent for r in ROOTS for g in sorted([*r.glob("*/.git"), *(g for g in r.glob("*/*/.git") if not (g.parent.parent / ".git").exists())])] + EXTRA:
         if (d / ".git").exists() and d.resolve() not in seen:
             seen.add(d.resolve()); out.append(d)
     return out
@@ -39,16 +39,24 @@ def parse_counts(text):
     return (int(parts[1]), int(parts[0])) if len(parts) == 2 and all(p.isdigit() for p in parts) else (None, None)
 
 
+def web_url(remote):
+    """The repo's GitHub page from its remote address (https or ssh), or ''."""
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", remote)
+    return f"https://github.com/{m[1]}" if m else ""
+
+
 def info(path):
     g = lambda *a: run(["git", *a], cwd=path)
     branch = g("rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "?"
     changed = len([l for l in g("status", "--porcelain").stdout.splitlines() if l.strip()])
     ahead, behind = parse_counts(g("rev-list", "--left-right", "--count", "@{u}...HEAD").stdout)
+    # commits no server has: a branch that was never pushed looks clean, but a lost laptop would lose them
+    local = g("rev-list", "--count", "HEAD", "--not", "--remotes").stdout.strip() if ahead is None else ""
     last = g("log", "-1", "--format=%ct%x09%s").stdout.strip().split("\t", 1)
     url = g("remote", "get-url", "origin").stdout.strip()
     return {"name": path.name, "path": str(path), "branch": branch, "changed": changed, "ahead": ahead, "behind": behind,
             "last_time": int(last[0]) if last[0].isdigit() else 0, "last_msg": last[1] if len(last) > 1 else "",
-            "github": "github.com" in url}
+            "local": int(local) if local.isdigit() else 0, "github": "github.com" in url, "url": web_url(url)}
 
 
 def gh_info(path):
@@ -101,9 +109,10 @@ def ago(t, now=None):
 
 def summary(i, now=None):
     """One line: what needs attention first, then branch and age."""
-    bits = [i["branch"]]
+    bits = ["no branch" if i["branch"] == "HEAD" else i["branch"]]
     if i["changed"]: bits.append(f"{i['changed']} changed")
     if i.get("ahead"): bits.append(f"↑{i['ahead']} to push")
+    if i.get("local"): bits.append(f"{i['local']} commit{'s' * (i['local'] > 1)} only on this laptop")
     if i.get("behind"): bits.append(f"↓{i['behind']} to pull")
     if i.get("ci") == "fail": bits.append("CI failing")
     elif i.get("ci") == "running": bits.append("CI running")

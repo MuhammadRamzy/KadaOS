@@ -1,27 +1,18 @@
 # Backup and recovery
 
 The working copies live on the internal Linux filesystem. Restic stores an
-encrypted backup on the external HDD at `/mnt/backup-hdd/07-Backups/restic`.
-The HDD is absent as of the current handoff, so no backup has been verified.
-Add a second encrypted off-site copy later; one HDD cannot protect against
-loss of both the laptop and drive.
+encrypted backup on the external HDD in `/run/media/$USER/Common Files/myos-backup/restic`.
+`myos-backup.timer` runs it once a day whenever the HDD is plugged in; `healthcheck` shows the last one.
+Add a second encrypted off-site copy later; one HDD cannot protect against loss of both the laptop and drive.
 
 ## First backup
 
-1. Attach the HDD and inspect `lsblk -f` before changing its filesystem.
-   Mount it by UUID at `/mnt/backup-hdd` and verify with
-   `mountpoint /mnt/backup-hdd`. Do not format an existing drive without
-   checking its contents and recovery path. For an ext4 drive, an `/etc/fstab`
-   entry can use `UUID=<actual-uuid> /mnt/backup-hdd ext4
-   defaults,nofail,x-systemd.device-timeout=5s 0 2`; adapt the filesystem and
-   options if the drive is not ext4. Test with `sudo mount -a` and `findmnt`.
-   Then prepare only the backup directory:
+1. Plug in the HDD. The desktop mounts it at `/run/media/$USER/Common Files` (another drive or name: set
+   `BACKUP_HDD`). Do not format an existing drive without checking its contents. Then record which drive it is:
 
    ```bash
-   sudo mkdir -p /mnt/backup-hdd/07-Backups
-   sudo chown "$USER:$USER" /mnt/backup-hdd/07-Backups
    mkdir -p ~/.config/setup
-   findmnt -n -o UUID --target /mnt/backup-hdd > ~/.config/setup/hdd-uuid
+   findmnt -n -o UUID --target "/run/media/$USER/Common Files" > ~/.config/setup/hdd-uuid
    chmod 600 ~/.config/setup/hdd-uuid
    ```
 2. Phase 5 creates `~/.config/restic/password` with user-only permissions.
@@ -41,7 +32,7 @@ loss of both the laptop and drive.
    two representative files to a temporary directory for byte comparison.
 
 The backup includes `KadaOS`, `Projects`, `Workspaces`, `Documents`, `Scripts`, `DocsVault`,
-dotfiles, selected lab and container definitions, SSH keys, age/sops keys, and
+dotfiles, `.zshrc`, the assistant's settings, chats and memory, selected lab and container definitions, SSH keys, age/sops keys, and
 portable desktop settings when those paths exist. It excludes common build
 outputs and caches. `Downloads` is deliberately excluded (transient, ~4 GB);
 move anything worth keeping into `Documents` or a project. The Restic password file itself must be preserved outside

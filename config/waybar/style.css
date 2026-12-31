@@ -9,12 +9,12 @@ tooltip label { color: #f2f2f5; padding: 7px 10px; font-size: 12.5px; }
 .modules-right { padding-right: 4px; }
 
 /* one quiet shape for everything clickable: plain text, soft highlight on hover */
-#custom-launcher, #window, #custom-clock, #network, #bluetooth, #pulseaudio, #battery, #custom-notifications, #custom-ai,
-#custom-more, #tray, #idle_inhibitor, #custom-power-profile, #cpu, #memory, #temperature, #custom-system {
+#custom-launcher, #window, #custom-clock, #network, #bluetooth, #pulseaudio, #battery, #custom-notifications, #custom-control, #custom-ai,
+#custom-more, #tray, #custom-awake, #custom-power-profile, #cpu, #memory, #temperature, #custom-system {
   margin: 4px 1px; padding: 0 8px; border-radius: 7px; transition: background-color 160ms ease, color 160ms ease;
 }
 #custom-launcher:hover, #custom-clock:hover, #network:hover, #bluetooth:hover, #pulseaudio:hover, #battery:hover,
-#custom-notifications:hover, #custom-ai:hover, #custom-more:hover, #idle_inhibitor:hover, #custom-power-profile:hover,
+#custom-notifications:hover, #custom-control:hover, #custom-ai:hover, #custom-more:hover, #custom-awake:hover, #custom-power-profile:hover,
 #cpu:hover, #memory:hover, #temperature:hover, #custom-system:hover { background-color: rgba(255,255,255,0.1); }
 
 #custom-launcher { font-size: 15px; padding: 0 10px; min-width: 16px;
@@ -48,11 +48,11 @@ window#waybar.empty #window { padding: 0; margin: 0; }
 #custom-attention.done:hover { background: rgba(95,211,138,0.42); }
 #custom-agents.waiting { color: #0e0e10; background: #ffab4d; font-weight: 600; }
 #custom-dictate.rec { color: #0e0e10; background: #ff6b62; font-weight: 600; }
-#custom-next.none, #custom-agents.none, #custom-attention.none, #custom-dictate.idle, #custom-lockkeys.none, #custom-system.none, #custom-privacy.none {
+#custom-next.none, #custom-agents.none, #custom-attention.none, #custom-dictate.idle, #custom-lockkeys.none, #custom-system.none, #custom-privacy.none, #custom-awake.off {
   padding: 0; margin: 0; background: transparent; min-width: 0; }
 
 /* right: status icons, then the time */
-#network, #bluetooth, #pulseaudio, #custom-notifications, #custom-inbox { font-size: 15px; padding: 0 7px; }
+#network, #bluetooth, #pulseaudio, #custom-notifications, #custom-control, #custom-inbox { font-size: 15px; padding: 0 7px; }
 #custom-inbox { margin: 4px 1px; border-radius: 7px; transition: background-color 160ms ease; }
 #custom-inbox:hover { background: rgba(255,255,255,0.1); }
 #custom-inbox.none { color: #c4c4ca; }
@@ -85,7 +85,7 @@ window#waybar.empty #window { padding: 0; margin: 0; }
 .more-child { color: #c4c4ca; }
 #tray { padding: 0 6px; }
 #tray > .needs-attention { background: rgba(255,107,98,0.3); border-radius: 5px; }
-#idle_inhibitor.activated { color: #5b9cff; }
+#custom-awake.activated { color: #5b9cff; }
 #custom-power-profile.performance { color: #ffab4d; }
 #custom-power-profile.power-saver { color: #5fd38a; }
 #temperature.critical { color: #ff6b62; }

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2 · 2026-12-31 · Bring your own cook
+
+- **Build your own with your agent**: `docs/BUILD_WITH_YOUR_AGENT.md` and `llms.txt`. A prompt to paste, rules for the agent, and a catalogue of
+  every idea with its code, dependencies and safety boundaries. Installing KadaOS is now optional.
+- **The assistant finishes**: read-only commands run at once (checked part by part, never through a shell), changes ask first, and it always ends
+  with an answer. It reads and writes files, manages projects, ports, disk space, Downloads and coding agents, and answers common questions instantly.
+- **Security lab** (Super + H): 67 tools, each with ready actions; the command is shown before it runs, targets stay in scope, evidence is saved.
+- **Native control center** (Super + N) and top-bar panels for sound, system, battery, Wi-Fi, calendar and the assistant.
+- **Nothing freezes**: questions open inside the panel, slow work runs in the background, clearing space can be stopped.
+- **Lighter**: windows no longer load the NVIDIA driver on two-GPU laptops, the bar's checks cost less than half, and `python3 tests/speed.py`
+  checks every feature's speed and memory against a budget.
+- Phone outbox and file browsing, clipboard pins, unpushed work in Projects, undo for Downloads tidy, a fan switch for HP laptops (`./kada --items fans`).
+
 ## 1.1.1 · 2026-11-27 · Fixing the shop front
 
 - **Login**: GNOME's top bar is back to its normal size (the big clock had stretched it, and the system menu with it);

@@ -48,6 +48,7 @@ install_if_absent() {
     log "created $target"
   fi
 }
+install -Dm755 "$root/config/desktop/gpu.py" ~/.local/share/myos/gpu.py     # hyprland.conf starts the volume popup and wallpaper through it
 install_if_absent "$root/config/hypr/hyprland.conf" "$HOME/.config/hypr/hyprland.conf"
 install_if_absent "$root/config/waybar/config.jsonc" "$HOME/.config/waybar/config.jsonc"
 install_if_absent "$root/config/waybar/style.css" "$HOME/.config/waybar/style.css"

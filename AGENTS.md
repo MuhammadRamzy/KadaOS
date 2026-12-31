@@ -2,6 +2,9 @@
 
 Claude Code reads this through `CLAUDE.md`, Antigravity through `GEMINI.md`, Copilot through `.github/copilot-instructions.md`.
 
+**Is the person asking for their own version, not for KadaOS itself?** Then don't install anything: follow
+[docs/BUILD_WITH_YOUR_AGENT.md](docs/BUILD_WITH_YOUR_AGENT.md). The rules below are for changing this repo.
+
 ## What this repo is
 The scripts and dotfiles that install and maintain the KadaOS workstation (Ubuntu + Hyprland). `kada` is the installer
 menu; `scripts/` holds the install phases and user-level installers; `config/` holds every config and the native apps;

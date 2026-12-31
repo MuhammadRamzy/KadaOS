@@ -1,6 +1,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import shlex
 from pathlib import Path
 import subprocess
 import tempfile
@@ -18,6 +19,22 @@ def load(name, path):
 flow = load('flow', 'config/hypr/scripts/flow.py')
 seclab = load('seclab', 'config/security/seclab')
 installer = load('installer', 'scripts/install-workbench.py')
+
+class NoDesktopInstall(unittest.TestCase):
+    def test_security_tools_install_without_hyprland(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(installer, 'HOME', Path(d)), patch.object(installer, 'BACKUP', Path(d) / 'b'):
+            installer.main()
+            self.assertTrue((Path(d) / '.local/bin/seclab').exists())
+            self.assertTrue((Path(d) / '.local/share/security-workbench/actions.json').is_file())
+            self.assertFalse((Path(d) / '.config').exists())
+
+class PadControl(unittest.TestCase):
+    def test_reused_pid_is_not_ours(self):
+        import os
+        pad = load('pad', 'config/hypr/scripts/tablet-control.py')
+        with tempfile.TemporaryDirectory() as d, patch.object(pad, 'PIDFILE', Path(d) / 'p'):
+            pad.PIDFILE.write_text(str(os.getppid()))
+            self.assertIsNone(pad.running_pid())
 
 class ParserTests(unittest.TestCase):
     def test_counts_aliases_and_order(self):
@@ -70,6 +87,8 @@ class InstallerTests(unittest.TestCase):
             installer.main()
             self.assertEqual(before, {str(p): p.stat().st_mtime_ns for p in home.rglob('*') if p.is_file()})
             self.assertEqual(conf.read_text().count(installer.BIND), 1)
+            installed_flow = (home / '.config/hypr/scripts/flow.py').read_text()
+            self.assertIn("'.local/bin/seclab'), 'menu'", installed_flow)
         self.run_in_home(check)
 
     def test_conflict_makes_no_changes(self):
@@ -155,11 +174,142 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(saved[0].read_text(), 'scanned\n')
             self.assertIn('`nmap-quick` on `127.0.0.1` → exit 0', (eng / 'log.md').read_text())
 
-    def test_recipe_argv_has_no_shell_and_maps_urls(self):
-        argv = seclab.build('web-dirs', 'http://10.0.0.5:8080/', '/x')
-        self.assertEqual(argv[:4], ['gobuster', 'dir', '-u', 'http://10.0.0.5:8080/'])
-        self.assertEqual(seclab.build('nmap-quick', 'https://lab.example.com/a', '/o')[3], 'lab.example.com')
-        self.assertEqual(seclab.build('web-nikto', '10.0.0.5', '/o')[-1], 'http://10.0.0.5')
+    def test_recipe_argv_pins_dns_names_and_disables_implicit_destinations(self):
+        url = "https://lab.example:8443/known/{x}?q=';$(id)"
+        scope = ['lab.example', '10.0.0.0/24', 'lab.example=10.0.0.5']
+        argv = seclab.build('web-known-route', url, '/x', scope)
+        self.assertEqual(argv[:2], ['curl', '-q'])
+        self.assertEqual(argv[argv.index('--noproxy') + 1], '*')
+        self.assertIn('--globoff', argv)
+        self.assertIn('--path-as-is', argv)
+        self.assertNotIn('--location', argv)
+        self.assertEqual(argv[argv.index('--resolve') + 1], 'lab.example:8443:10.0.0.5')
+        self.assertEqual(argv[argv.index('--write-out') + 1], '%{http_code}\n')
+        self.assertEqual(argv[-2:], ['--url', url])
+        for entries in (scope[:1], scope + ['lab.example=10.0.0.6'], scope + ['lab.example=192.0.2.9']):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                seclab.build('web-headers', url, '/x', entries)
+
+    def test_typed_endpoints_and_exact_scope(self):
+        scope = ['https://lab.example:8443/docs', 'ldap://10.0.0.5:389', 'lab.example=10.0.0.5']
+        self.assertTrue(seclab.in_scope(scope[0], scope))
+        self.assertFalse(seclab.in_scope('https://lab.example:8443/other', scope))
+        self.assertFalse(seclab.in_scope('lab.example', scope))
+        self.assertFalse(seclab.in_scope('10.0.0.5', scope))
+        for endpoint in ('http://user:pw@lab.example/a', 'http://lab.example:65536',
+                         'file:///tmp/a', 'https://lab.example:0', 'https://lab.example/#frag',
+                         'https://lab.example\\evil/a', 'https://lab.example/%0a bad', 'https://0x7f000001'):
+            with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
+                seclab.build('web-headers', endpoint, '/o', scope)
+        for recipe, target in [('nmap-quick', scope[0]), ('nmap-quick', '10.0.0.0/24'),
+                               ('lan-discover', '10.0.0.0/16'), ('ldap-rootdse', 'ldap://lab.example:389'),
+                               ('ldap-rootdse', 'ldap://10.0.0.5/?attrs')]:
+            with self.subTest(recipe=recipe, target=target), self.assertRaises(ValueError):
+                seclab.build(recipe, target, '/o', scope)
+        ldap = seclab.build('ldap-rootdse', 'ldaps://[2001:db8::2]:1636', '/o')
+        self.assertEqual(ldap[ldap.index('-H') + 1], 'ldaps://[2001:db8::2]:1636')
+        self.assertNotIn('-C', ldap)
+
+    def test_dns_destination_wordpress_route_and_legacy_recipes(self):
+        scopes = ['lab.example', 'lab.example=10.0.0.5', '10.0.0.0/24', 'resolver=10.0.0.3']
+        for record in ('a', 'mx', 'txt'):
+            argv = seclab.build('dns-' + record, 'lab.example', '/o', scopes)
+            self.assertEqual(argv[:3], ['dig', '-r', '@10.0.0.3'])
+            self.assertIn('+norecurse', argv)
+            self.assertEqual(argv[-4:], ['-q', 'lab.example.', '-t', record.upper()])
+        with self.assertRaises(ValueError):
+            seclab.build('dns-mx', 'lab.example', '/o', scopes[:-1])
+        url = 'https://lab.example/wp'
+        self.assertEqual(seclab.build('wp-readme-header', url, '/o', scopes)[-1],
+                         'https://lab.example/wp/readme.html')
+        with self.assertRaises(ValueError):
+            seclab.build('wp-readme-header', url, '/o', [url, *scopes[1:]])
+        for recipe in ('web-dirs', 'web-nikto', 'nmap-vuln', 'web-fingerprint'):
+            self.assertIn('10.0.0.5', ' '.join(seclab.build(recipe, '10.0.0.5', '/o', scopes)))
+            with self.assertRaises(ValueError):
+                seclab.build(recipe, '10.0.0.0/24', '/o', scopes)
+        self.assertEqual(seclab.build('smb-protocols', '10.0.0.5', '/o')[-3:],
+                         ['-oA', '/o', '10.0.0.5'])
+
+    def test_first_screen_lists_all_tools_and_actions_without_engagement(self):
+        with patch.object(seclab, 'active', return_value=None), \
+             patch.object(seclab, 'tool_which', side_effect=lambda name: None if name == 'jadx-gui' else name), \
+             patch.object(seclab, '_pick', return_value='') as pick, patch.object(seclab.subprocess, 'Popen') as launch:
+            self.assertEqual(seclab.menu(), 0)
+            title, rows = pick.call_args.args
+            self.assertIn('No engagement', title)
+            by_label = {row[0]: row[2] for row in rows}
+            for tool in seclab.TOOLS:
+                self.assertIn(tool['name'], by_label)
+                self.assertIn(tool['description'], by_label[tool['name']])
+                for key in tool['actions']:
+                    self.assertIn(f"{tool['name']} · {seclab.action_description(key)}", by_label)
+            self.assertIn('Missing jadx-gui', by_label['jadx · Open an APK or DEX in the JADX GUI'])
+            self.assertEqual(by_label['dig · Read an A record from the scoped lab resolver'], 'Network')
+            self.assertLess([r[0] for r in rows].index(seclab.TOOLS[-1]['name']), [r[0] for r in rows].index('nmap · Quick port scan (top 100)'))
+            launch.assert_not_called()
+
+    def test_action_without_engagement_and_recipe_without_scope_are_safe_to_cancel(self):
+        with patch.object(seclab, 'active', return_value=None), \
+             patch.object(seclab, 'engagement_menu', return_value=None) as choose, \
+             patch.object(seclab.subprocess, 'Popen') as launch:
+            self.assertEqual(seclab.run_action('capture-metadata'), seclab.BACK)
+            choose.assert_called_once()
+            launch.assert_not_called()
+        with tempfile.TemporaryDirectory() as d, patch.object(seclab, 'ENG_ROOT', Path(d) / 'eng'), \
+             patch.object(seclab, 'ACTIVE', Path(d) / 'active'):
+            eng = seclab.new_engagement('local')
+            with patch.object(seclab, '_pick', side_effect=['Add authorized scope…', '10.0.0.5', 'Cancel', seclab.BACK]), \
+                 patch.object(seclab.subprocess, 'Popen') as launch:
+                self.assertEqual(seclab.recipe_target(eng, 'nmap-quick'), seclab.BACK)
+                self.assertEqual(seclab.scope(eng), [])
+                launch.assert_not_called()
+            with patch('builtins.input', return_value='no'):
+                self.assertEqual(seclab.main(['scope', 'add', '10.0.0.5']), 1)
+            with patch('builtins.input', return_value='yes'):
+                self.assertEqual(seclab.main(['scope', 'add', '10.0.0.5']), 0)
+            self.assertEqual(seclab.scope(eng), ['10.0.0.5'])
+
+    def test_review_uses_quoted_argv_and_no_shell_evaluation(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(seclab, 'ENG_ROOT', Path(d) / 'eng'), \
+             patch.object(seclab, 'ACTIVE', Path(d) / 'active'):
+            eng = seclab.new_engagement('local')
+            data = eng / 'loot' / "a 'quote'; $(id) {output}.yar"
+            data.write_text('small fixture')
+            artifact = eng / 'loot' / 'artifact'
+            artifact.write_text('sample')
+            args = ['_local', 'yara-match', str(data), str(artifact)]
+            expected = ['yara', str(data), str(artifact)]
+            with patch.object(seclab.subprocess, 'Popen') as launch:
+                seclab.terminal(eng, args, expected)
+                command = launch.call_args.args[0]
+                self.assertEqual(launch.call_args.kwargs['cwd'], eng)
+                self.assertNotIn(str(data), command[8])
+                self.assertEqual(shlex.split(command[-4]), ['seclab', *args])
+                self.assertEqual(json.loads(command[-1]), expected)
+            with patch.object(seclab, 'main', return_value=0) as execute:
+                self.assertEqual(seclab.approved(shlex.join(['seclab', *args]), json.dumps(expected)), 0)
+                execute.assert_called_once_with(args)
+                with self.assertRaises(ValueError):
+                    seclab.approved('sh -c id', '[]')
+            with self.assertRaises(ValueError):
+                seclab.local_argv(seclab.ACTIONS['yara-match'], eng, [str(data), '/etc/passwd'])
+
+    def test_scope_change_requires_fresh_review_and_blocks_before_execution(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(seclab, 'ENG_ROOT', Path(d) / 'eng'), \
+             patch.object(seclab, 'ACTIVE', Path(d) / 'active'):
+            eng = seclab.new_engagement('local')
+            scope = ['lab.example', '10.0.0.0/24', 'lab.example=10.0.0.5']
+            reviewed = seclab.build('web-headers', 'https://lab.example/', '<unique scans/ prefix>', scope)
+            seclab.add_scope(eng, [*scope[:2], 'lab.example=10.0.0.6'])
+            with patch('builtins.input', return_value='cancel') as confirm, patch.object(seclab, 'run_recipe') as run:
+                self.assertEqual(seclab.approved('seclab run web-headers https://lab.example/', json.dumps(reviewed)), 1)
+                confirm.assert_called_once()
+                run.assert_not_called()
+            with patch.dict(seclab.os.environ, {'SECLAB_REVIEW_ENGAGEMENT': str(eng)}):
+                seclab.new_engagement('another')
+                with self.assertRaisesRegex(ValueError, 'active engagement changed'):
+                    seclab.run_recipe('nmap-quick', '10.0.0.5')
 
 if __name__ == '__main__':
     unittest.main()

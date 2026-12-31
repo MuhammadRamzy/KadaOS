@@ -13,7 +13,7 @@ if [ "${1:-}" = worker ]; then
 fi
 exec 9>"$R/dictate-control.lock"
 flock -w 10 9 || exit 1
-if [ -s "$pidf" ] && kill -0 "$(cat "$pidf")" 2>/dev/null; then
+if [ -s "$pidf" ] && grep -zFq voice-ask.py "/proc/$(cat "$pidf")/cmdline" 2>/dev/null; then   # really ours, not a reused number
   kill -TERM "$(cat "$pidf")"; exit 0
 fi
 rm -f -- "$pidf"

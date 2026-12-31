@@ -275,15 +275,14 @@ def recent_files(xbel_text, limit=200):
     return out[:limit]
 
 # ───────────────────────── commands with values (tested) ─────────────────────────
-_UNIT = r"seconds|second|secs|sec|s|minutes|minute|mins|min|m|hours|hour|hrs|hr|h"
-
-def _secs(n, unit):
-    u = (unit or "min").lower()
-    return int(float(n) * (1 if u.startswith("s") else 3600 if u.startswith("h") else 60))
-
-def _later(secs, title, body):
-    return (f"systemd-run --user --quiet --on-active={secs}s --timer-property=AccuracySec=1s "
-            f"notify-send -a Reminder -u critical {shlex.quote(title)} {shlex.quote(body)}")
+def _alarm():
+    """alarm.py beside this file: alarms, timers and reminders for the launcher and the assistant alike."""
+    import importlib.util
+    p = __import__("pathlib").Path(__file__).resolve().with_name("alarm.py")
+    if not p.exists(): return None
+    sp = importlib.util.spec_from_file_location("alarm", p); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+    return m
+ALARM = _alarm()
 
 def parse_command(query, now=None):
     """'volume 30', 'brightness 70', 'timer 10 min tea', 'remind me in 20 min to call Ali', 'remind me at 18:30 to …',
@@ -299,22 +298,11 @@ def parse_command(query, now=None):
     if m:
         v = max(1, min(int(m[1]), 100))
         return (f"Set screen brightness to {v} %", "Display", f"brightnessctl -q set {v}%")
-    m = re.fullmatch(r"timer\s+(\d+(?:\.\d+)?)\s*(" + _UNIT + r")?\b\s*(.*)", q, re.I)
-    if m:
-        secs, label = _secs(m[1], m[2]), m[3].strip() or "Time's up"
-        return (f"Timer: {m[1]} {m[2] or 'min'}" + (f" · {label}" if m[3].strip() else ""), "A notification when it ends", _later(secs, "⏰ " + label, f"{m[1]} {m[2] or 'min'} timer"))
-    m = re.fullmatch(r"remind me in\s+(\d+(?:\.\d+)?)\s*(" + _UNIT + r")?\b\s+(?:to\s+)?(.+)", q, re.I)
-    if m:
-        return (f"Remind me in {m[1]} {m[2] or 'min'}: {m[3]}", "A notification at that time", _later(_secs(m[1], m[2]), "Reminder", m[3]))
-    m = re.fullmatch(r"remind me at\s+(\d{1,2})[:.](\d{2})\s*(am|pm)?\s+(?:to\s+)?(.+)", q, re.I)
-    if m:
-        h, mi = int(m[1]) % 24, int(m[2])
-        if m[3]: h = h % 12 + (12 if m[3].lower() == "pm" else 0)
-        t = _time.localtime(now or _time.time())
-        secs = (h * 3600 + mi * 60) - (t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec)
-        day = "Today"
-        if secs <= 0: secs, day = secs + 86400, "Tomorrow"
-        return (f"Remind me at {h:02d}:{mi:02d}: {m[4]}", day, _later(secs, "Reminder", m[4]))
+    p = ALARM.parse(q, now) if ALARM else None
+    if p:
+        cmd = f"ALARM_FLAGS=--notify {shlex.quote(_os.path.expanduser('~/.local/bin/alarm'))} {shlex.quote(q)}"
+        if p["do"] == "set": return (ALARM.describe(p, now), "Rings until you stop it" if p["kind"] != "reminder" else "A notification at that time", cmd)
+        return ({"ls": "Show alarms, timers and reminders", "cancel": f"Cancel: {p['what'] or 'the alarm'}", "snooze": "Snooze the alarm", "stop": "Stop the alarm"}[p["do"]], "Alarms", cmd)
     m = re.fullmatch(r"(wi-?fi|bluetooth|bt|dnd|do not disturb)\s+(on|off)", q, re.I)
     if m:
         what, on = m[1].lower(), m[2].lower() == "on"
@@ -329,7 +317,7 @@ def parse_command(query, now=None):
 def command_icon(pc):
     """An icon that says what a command does (alarm for timers, a speaker for volume…)."""
     t = pc[0].lower()
-    for word, icon in (("timer", "alarm-symbolic"), ("remind", "alarm-symbolic"), ("volume", "audio-volume-high-symbolic"),
+    for word, icon in (("timer", "alarm-symbolic"), ("alarm", "alarm-symbolic"), ("remind", "alarm-symbolic"), ("volume", "audio-volume-high-symbolic"),
                        ("mute", "audio-volume-muted-symbolic"), ("brightness", "display-brightness-symbolic"),
                        ("wi-fi", "network-wireless-symbolic"), ("bluetooth", "bluetooth-symbolic"),
                        ("disturb", "notifications-disabled-symbolic"), ("port", "process-stop-symbolic")):
@@ -436,10 +424,10 @@ def run_app():
     """
 
     def notify(t, b="", i="dialog-information-symbolic"):
-        subprocess.run(["notify-send", "-a", "Run", "-i", i, t, b], check=False)
+        subprocess.Popen(["notify-send", "-a", "Run", "-i", i, t, b])
 
     def copy(text):
-        subprocess.run(["wl-copy"], input=text, text=True)
+        threading.Thread(target=lambda: subprocess.run(["wl-copy"], input=text, text=True, timeout=5), daemon=True).start()
 
     def sh(cmd):
         subprocess.Popen(["setsid", "sh", "-c", cmd], start_new_session=True,
@@ -457,6 +445,11 @@ def run_app():
         ("Screenshot: full screen", f"{S}/screenshot.sh full", "camera-photo-symbolic"),
         ("Screenshot: window", f"{S}/screenshot.sh window", "camera-photo-symbolic"),
         ("Screenshot: area + annotate", f"{S}/screenshot.sh edit", "document-edit-symbolic"),
+        ("Control center", f"{HOME}/.local/bin/myos-panel control", "preferences-system-symbolic"),
+        ("Sound: devices, microphone and app volumes", f"{HOME}/.local/bin/myos-panel sound", "audio-volume-high-symbolic"),
+        ("System: CPU, memory, GPU and what uses them", f"{HOME}/.local/bin/myos-panel system", "utilities-system-monitor-symbolic"),
+        ("Assistant tools and coding agents", f"{HOME}/.local/bin/myos-panel assistant", "chat-message-new-symbolic"),
+        ("Notifications list", "swaync-client -t -sw", "preferences-system-notifications-symbolic"),
         ("Clipboard history", f"{HOME}/.local/bin/myos-panel clipboard", "edit-paste-symbolic"),
         ("Calendar", f"{HOME}/.local/bin/myos-panel calendar", "x-office-calendar-symbolic"),
         ("Hydration: water breaks and settings", f"{HOME}/.local/bin/myos-hydration panel", "weather-showers-symbolic"),
@@ -512,6 +505,9 @@ def run_app():
         ("Security lab: Wi-Fi adapters for testing", term("wifi", f"{B}/seclab wifi"), "network-wireless-symbolic"),
         ("Security lab: isolated lab network up", term("lab", f"{B}/seclab lab up"), "network-wired-symbolic"),
         ("CTF workspace…", term("CTF", f'read -r -p "CTF name: " n && {B}/seclab ctf "$n"'), "applications-games-symbolic"),
+        ("Eject the external drive (safe to unplug)", f"{B}/drive eject", "media-eject-symbolic"),
+        ("Repair the external drive (when it won't open)", term("Repair drive", f"{B}/drive repair"), "drive-harddisk-symbolic"),
+        ("Downloads: put tidied files back (undo)", f"{B}/tidy undo | tail -1 | xargs -0 notify-send -a Downloads 'Downloads'", "edit-undo-symbolic"),
         ("Downloads: tidy (preview)", term("tidy", f"{B}/tidy"), "folder-download-symbolic"),
         ("Downloads: tidy now", f"{B}/tidy --apply | tail -1 | xargs -0 notify-send -a Downloads 'Downloads tidied'", "folder-download-symbolic"),
         ("Border signals: show them all (look away, attention, done, fail, battery)", f"{B}/border-signal test", "starred-symbolic"),
@@ -551,6 +547,9 @@ def run_app():
         ("My network info (IPs, DNS)", term("network", f"{B}/board net info"), "network-wired-symbolic", "ip address dns gateway"),
         # phone
         ("Phone: send a file…", ask("phone", "File or link", f'{B}/phone send "${{a/#\\~/$HOME}}"'), "phone-symbolic", "share transfer"),
+        ("Fans: full speed", f"{S}/fans.sh full 2>&1 | xargs -0 notify-send -a Fans Fans", "weather-windy-symbolic", "cool cooling fan noise hot"),
+        ("Fans: automatic", f"{S}/fans.sh auto 2>&1 | xargs -0 notify-send -a Fans Fans", "weather-windy-symbolic", "quiet fan noise"),
+        ("Phone: browse its files", f"{B}/phone browse 2>&1 | tail -1 | xargs -0 notify-send -a Phone Phone", "phone-symbolic", "photos folder sftp"),
         ("Phone: send the clipboard", f"{B}/phone clip", "phone-symbolic", "copy paste"),
         ("Phone: ring it (find my phone)", f"{B}/phone find", "phone-symbolic", "lost find"),
         ("Phone: mirror its screen", f"{B}/phone mirror", "phone-symbolic", "scrcpy cast"),
@@ -571,6 +570,7 @@ def run_app():
         ("Disk: what can be freed", term("disk", f"{B}/disk"), "drive-harddisk-symbolic", "space clean"),
         ("Battery health in a terminal", term("battery", f"{B}/battery-health"), "battery-good-symbolic", "wear cycles"),
         ("Security checkup in a terminal", term("security", f"{B}/security-check"), "security-high-symbolic", "audit firewall"),
+        ("Health check: is everything OK?", term("health", f"{B}/healthcheck"), "emblem-ok-symbolic", "status doctor backup smart"),
         ("Who is using a port…", ask("port", "Port", f'{B}/services who "$a"'), "network-server-symbolic", "3000 8080 address in use"),
         # files, drive, backups
         ("Google Drive", "nautilus --new-window ~/GoogleDrive", "folder-remote-symbolic", "gdrive cloud"),
@@ -634,7 +634,6 @@ def run_app():
                ("Chrome flags (swipes, video decode)", HOME / ".config/chrome-flags.conf", "chrome browser flags wayland gpu"),
                ("Shell (zsh)", HOME / ".zshrc", "terminal aliases path"),
                ("Launcher settings (Chrome profile…)", HOME / ".config/myos/launcher.json", "launcher super space browser chrome profile")]
-    apps = [a for a in Gio.AppInfo.get_all() if a.should_show()]
     HISTORY = HOME / ".local/state/myos/run-history.json"
     HYPR_CONF = Path(__import__("os").environ.get("MYOS_HYPR_CONF") or HOME / ".config/hypr/hyprland.conf")
     import shutil as _sh, threading
@@ -645,7 +644,9 @@ def run_app():
         try: return _json.loads(LAUNCHER_CONF.read_text())
         except (OSError, ValueError): return {}
 
-    def chrome(url):
+    def chrome(url): threading.Thread(target=open_in_chrome, args=(url,), daemon=True).start()
+
+    def open_in_chrome(url):
         """Open url as a new tab in the Chrome you already have (your usual profile, no picker), then bring it forward.
         Chrome starts only if it isn't running."""
         b = _sh.which("google-chrome-stable") or _sh.which("google-chrome")
@@ -654,7 +655,7 @@ def run_app():
         except OSError: ls = ""
         prof = chrome_profile(ls, launcher_conf().get("browser_profile", ""))
         try:
-            wins = [c for c in _json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True).stdout)
+            wins = [c for c in _json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=3).stdout)
                     if c.get("class", "").lower().startswith("google-chrome")]
         except Exception: wins = []
         focus = ""
@@ -692,10 +693,17 @@ def run_app():
                 except OSError: pass
             try: self.history = {k: tuple(v) for k, v in _json.loads(HISTORY.read_text()).items()}
             except (OSError, ValueError): self.history = {}
+            self.apps_changed = False
+            self.app_monitor = Gio.AppInfoMonitor.get()
+            self.app_monitor.connect("changed", self.on_apps_changed)
             self.rebuild()
             threading.Thread(target=self.index_files, daemon=True).start()
 
+        def on_apps_changed(self, _monitor):
+            self.apps_changed = True
+
         def rebuild(self):
+            self.apps_changed = False
             items = []            # (id, title, subtitle, icon, kind, keywords, fn)
             cmds = set()
             for name, cmd, icon in ACTIONS:
@@ -706,8 +714,8 @@ def run_app():
             try:                                              # every security tool in the workbench catalogue
                 for t in _json.loads((HOME / ".local/share/security-workbench/tools.json").read_text()):
                     n = t["name"]
-                    run_it = f"{n}" if t.get("gui") else term(n, f"{B}/seclab {n} --help; echo; exec bash")
-                    items.append(("t:" + n, f"Security tool: {n}", f"{t['category']} · " + ("opens it" if t.get("gui") else "help in a terminal"),
+                    run_it = f"{B}/seclab open {shlex.quote(n)}"
+                    items.append(("t:" + n, f"Security tool: {n}", t.get("description") or t["category"],
                                   "security-high-symbolic", "tool", f"{t['category']} pentest hacking", lambda c=run_it: sh(c)))
             except (OSError, ValueError, KeyError):
                 pass
@@ -716,7 +724,7 @@ def run_app():
                     parts = re.split(r"\s{2,}", line.strip())
                     if len(parts) >= 2:
                         items.append(("r:" + parts[0], f"Security recipe: {parts[1]}", f"seclab run {parts[0]} · in scope only", "security-high-symbolic",
-                                      "recipe", parts[0] + " scan " + (parts[2].split()[0] if len(parts) > 2 else ""), lambda r=parts[0]: sh(ask("recipe", "Target (must be in scope)", f'{B}/seclab run {r} "$a"'))))
+                                      "recipe", parts[0] + " scan " + (parts[2].split()[0] if len(parts) > 2 else ""), lambda r=parts[0]: sh(f"{B}/seclab preview {r}")))
             except Exception:
                 pass
             try:
@@ -734,13 +742,15 @@ def run_app():
                 items.append(("c:" + title, f"Edit: {title}", str(path).replace(str(HOME), "~"), "document-edit-symbolic", "config",
                               kw + " config edit configure", lambda p=path: editor(p)))
             for label, prof in LAYOUTS:
-                items.append(("l:" + label, label, "Work layout", "preferences-system-windows-symbolic", "layout", "workspace",
+                items.append(("l:" + label, label, "Work layout", "view-grid-symbolic", "layout", "workspace",
                               lambda prof=prof: sh(f"{S}/flow.py --ai -- {shlex.quote(prof)}")))
-            roots = [HOME / "Projects"]
-            for d in sorted([c for r in roots if r.is_dir() for c in r.iterdir() if (c / ".git").exists()] + [REPO]):
+            roots = [HOME / d for d in ("Projects", "work", "Workspaces")]            # same places as the `projects` tool
+            for d in sorted([g.parent for r in roots for g in (*r.glob("*/.git"), *r.glob("*/*/.git")) if not (g.parent.parent / ".git").exists()] + [REPO]):
                 items.append(("p:" + d.name, f"Project: {d.name}", str(d).replace(str(HOME), "~") + "  ·  VS Code + terminal",
                               "folder-symbolic", "project", "repo code git open", lambda d=d: sh(f"{B}/projects open {shlex.quote(str(d))}")))
-            for a in apps:
+            for a in Gio.AppInfo.get_all():
+                if not a.should_show():
+                    continue
                 kw = " ".join(filter(None, [a.get_description() or "", a.get_executable() or "", " ".join(a.get_keywords() if hasattr(a, "get_keywords") and a.get_keywords() else [])]))
                 items.append(("app:" + (a.get_id() or a.get_display_name()), a.get_display_name(), a.get_description() or "Application",
                               a.get_icon(), "app", kw, lambda a=a: a.launch([], None)))
@@ -788,15 +798,17 @@ def run_app():
     class Brain:
         """Understands plain language with the local models: embeddings narrow the catalogue to ~25 candidates, the chat
         model picks one. Runs in the background; if the models aren't running it quietly does nothing."""
-        def __init__(self, cat):
+        def __init__(self, cat, start=True):
             self.cat, self.vecs, self.ok, self.down_until = cat, {}, False, 0.0
+            self.warming = threading.Lock()
             try: self.vecs = _json.loads(EMBED_CACHE.read_text())
             except (OSError, ValueError): self.vecs = {}
-            threading.Thread(target=self.warm, daemon=True).start()
+            if start: threading.Thread(target=self.warm, daemon=True).start()
 
         def text_of(self, it): return (it[1] + " " + (it[5] or ""))[:200]
 
         def warm(self):
+            if not self.warming.acquire(blocking=False): return        # one at a time: typing must not start a pile of them
             c = ai_conf()
             try:
                 if _os.environ.get("MYOS_RUN_NO_AI"): raise RuntimeError("AI off")       # tests
@@ -814,23 +826,31 @@ def run_app():
                 self.ok = True
             except Exception:
                 self.ok, self.down_until = False, time.time() + 60
+                if sys.argv[1:2] == ["--understand"]: raise
+            finally: self.warming.release()
 
-        def suggest(self, q):
-            """The catalogue item that does what `q` asks, or None."""
+        def suggest(self, q, wanted=lambda: True):
+            """The catalogue item that does what `q` asks, or None. Call it from a thread: after a break the model needs ~10 s to load.
+            wanted(): False once the user typed something else, so that wait doesn't end in a pile of old questions."""
             if battery_profile(): return None
             if not self.ok:
-                if time.time() > self.down_until: threading.Thread(target=self.warm, daemon=True).start()
-                return None
+                if time.time() < self.down_until: return None
+                with self.warming: pass                           # someone is loading it already: wait for that
+                if not self.ok: self.warm()
+                if not self.ok or not wanted(): return None
             c = ai_conf()
+            if any(self.text_of(it) not in self.vecs for it in self.cat.items):      # apps installed since the last warm-up
+                threading.Thread(target=self.warm, daemon=True).start()
             try:
-                qv = ollama("/api/embed", {"model": c.get("embed_model", "nomic-embed-text"), "input": [q], "keep_alive": c.get("keep_alive", "5m")}, 3)["embeddings"][0]
+                qv = ollama("/api/embed", {"model": c.get("embed_model", "nomic-embed-text"), "input": [q], "keep_alive": c.get("keep_alive", "5m")}, 15)["embeddings"][0]
+                if not wanted(): return None
                 cands = sorted(((cosine(qv, self.vecs[self.text_of(it)]), it) for it in self.cat.items if self.text_of(it) in self.vecs),
                                key=lambda x: -x[0])[:25]
                 if not cands: return None
                 titles = [it[1] + (f" (for: {it[5][:70]})" if it[5] and it[4] in ("action", "settings", "shortcut") else "") for _s, it in cands]
                 r = ollama("/api/generate", {"model": c.get("model", "ornith:9b"), "prompt": intent_prompt(q, titles), "format": "json",
                                              "stream": False, "think": False, "keep_alive": c.get("keep_alive", "5m"),
-                                             "options": {"temperature": 0, "num_predict": 12}}, 6)
+                                             "options": {"temperature": 0, "num_predict": 12}}, 30)
                 i = parse_pick(r.get("response", ""), len(titles))
                 return cands[i][1] if i is not None else None
             except Exception:
@@ -880,10 +900,7 @@ def run_app():
         return [(t, sub, "dialog-information-symbolic", "help", lambda: None) for t, sub in tips]
 
     if sys.argv[1:2] == ["--understand"]:                 # run.py --understand "make the screen dimmer": what would ✦ pick?
-        cat = Catalog(); brain = Brain.__new__(Brain); brain.cat, brain.ok, brain.down_until = cat, False, 0.0
-        try: brain.vecs = _json.loads(EMBED_CACHE.read_text())
-        except (OSError, ValueError): brain.vecs = {}
-        brain.warm()
+        brain = Brain(Catalog(), start=False); brain.warm()
         for q in sys.argv[2:]:
             t = time.time(); it = brain.suggest(q)
             print(f"{time.time() - t:4.2f}s  {q!r} -> {it[1] if it else '(nothing: web search)'}")
@@ -892,7 +909,7 @@ def run_app():
     class Win(Adw.ApplicationWindow):
         def __init__(self, app):
             super().__init__(application=app, title="Run", default_width=680, default_height=560, css_classes=["run"])
-            self.cat = Catalog(); self.brain = Brain(self.cat); self.status, self._gen = {}, 0
+            self.cat = Catalog(); self.brain = Brain(self.cat); self.status, self._gen, self.windows, self.clips = {}, 0, [], []
             threading.Thread(target=self._read_status, daemon=True).start()
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=12, margin_start=12, margin_end=12, margin_bottom=12)
             self.entry = Gtk.SearchEntry(placeholder_text="Search anything, or just say what you want",
@@ -921,7 +938,9 @@ def run_app():
             self.set_visible(False)
 
         def reshow(self):
-            """Reset for an instant reopen (the app stays resident); re-read the shortcuts if the config changed."""
+            """Reset for an instant reopen and pick up new apps or shortcut changes."""
+            if self.cat.apps_changed:
+                self.cat.rebuild()
             try:
                 if HYPR_CONF.stat().st_mtime != self.cat.conf_mtime: self.cat.rebuild()
             except OSError: pass
@@ -933,6 +952,12 @@ def run_app():
             self._born = time.time(); self.present(); self.entry.grab_focus()
 
         def _read_status(self):
+            def lines(*a):
+                try: return subprocess.run(a, capture_output=True, timeout=3).stdout.decode("utf-8", "replace")
+                except (OSError, subprocess.TimeoutExpired): return ""
+            try: self.windows = _json.loads(lines("hyprctl", "clients", "-j") or "[]")      # read once per opening, never while you type
+            except ValueError: self.windows = []
+            self.clips = lines("cliphist", "list").splitlines()
             st = read_status()
             GLib.idle_add(self._got_status, st)
 
@@ -1005,13 +1030,11 @@ def run_app():
                                lambda c=cmd: sh(term("run", c.replace("'", "'\\''"))), None)]
             if ql.startswith(("layout ", "layout:")) and " " in q:
                 spec = q.split(None, 1)[1].lstrip(": ")
-                top.append((f"Open layout: {spec}", "Tile these apps", "preferences-system-windows-symbolic", "layout",
+                top.append((f"Open layout: {spec}", "Tile these apps", "view-grid-symbolic", "layout",
                             lambda spec=spec: sh(f"{S}/flow.py --ai -- {shlex.quote(spec)}"), None))
             if ql.startswith(("clip ", "cb ")) and " " in q:
                 words = q.split(None, 1)[1].lower()
-                try: lines = subprocess.run(["cliphist", "list"], capture_output=True, text=True, timeout=2).stdout.splitlines()
-                except Exception: lines = []
-                for line in [l for l in lines if words in l.lower()][:10]:
+                for line in [l for l in self.clips if words in l.lower()][:10]:
                     cid, _, text = line.partition("\t")
                     top.append((text[:80], "Clipboard history · Enter to copy", "edit-paste-symbolic", "clip",
                                 lambda cid=cid: sh(f"cliphist decode {shlex.quote(cid)} | wl-copy"), None))
@@ -1023,7 +1046,7 @@ def run_app():
                     scored.append((sc + frecency_boost(cat.history.get(it[0])), it))
             # open windows
             try:
-                for w in _json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True).stdout):
+                for w in self.windows:
                     if not w.get("title") or (w.get("workspace", {}).get("id", 0) < 0 and w["class"] != "kitty-dropdown"): continue
                     sc = score(ql, w["title"], w.get("class", ""))
                     if sc is not None:
@@ -1105,7 +1128,7 @@ def run_app():
                 GLib.timeout_add(280, lambda: (gen == self._gen and threading.Thread(target=self._ask_brain, args=(q, gen), daemon=True).start(), False)[1])
 
         def _ask_brain(self, q, gen):
-            it = self.brain.suggest(q)
+            it = self.brain.suggest(q, lambda: gen == self._gen)
             if it: GLib.idle_add(self._show_suggestion, it, gen)
 
         def _show_suggestion(self, it, gen):
@@ -1170,7 +1193,7 @@ def run_app():
             Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.PREFER_DARK)
             self.win = Win(self); self.win.present(); self.hold()  # stay resident
 
-    App().run(sys.argv)
+    import gpu; gpu.integrated(App()).run(sys.argv)
 
 
 if __name__ == "__main__":

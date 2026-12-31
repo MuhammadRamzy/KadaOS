@@ -17,6 +17,8 @@ echo "rules linked: ~/.claude/CLAUDE.md ~/.codex/AGENTS.md ~/.gemini/GEMINI.md -
 # 2. tools
 for b in "$src"/bin/*; do install -m755 "$b" ~/.local/bin/; done
 install -m755 "$src/mcp-local-tools.py" ~/.local/share/local-ai/mcp-local-tools.py
+# the MCP server imports the assistant's code: provide it when the "ai" item isn't installed (install-ai.sh updates it later)
+for f in fai.py chat.py; do [ -e ~/.local/share/local-ai/$f ] || install -m755 "$root/config/ai/$f" ~/.local/share/local-ai/$f; done
 MCP="$HOME/.local/share/local-ai/mcp-local-tools.py"
 # token savers: markitdown (docs → Markdown) and the ponytail minimal-code plugin
 command -v uv >/dev/null && { command -v markitdown >/dev/null || uv tool install 'markitdown[all]' >/dev/null && echo "markitdown installed"; }
@@ -58,6 +60,8 @@ for p in (H / ".gemini/antigravity/mcp_config.json",):
     p.write_text(json.dumps(c, indent=2) + "\n")
 print("antigravity app: mcp local-tools configured")
 PY
+
+python3 "$root/scripts/install-approval-signals.py" || exit 1
 
 # Antigravity CLI (agy) keeps its own MCP list
 command -v agy >/dev/null && agy mcp add local-tools python3 "$MCP" >/dev/null 2>&1 && echo "agy: mcp local-tools added"

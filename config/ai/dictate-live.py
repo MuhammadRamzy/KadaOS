@@ -36,6 +36,7 @@ def wav_bytes(pcm):
     return b.getvalue()
 
 def transcribe(pcm, prompt=""):
+    """The words in pcm ("" when nothing was said). Raises OSError/ValueError when the speech engine doesn't answer."""
     boundary = uuid.uuid4().hex
     parts = [("response_format", "json"), ("temperature", "0.0"), ("language", LANG)]
     if prompt: parts.append(("prompt", prompt[-200:]))
@@ -43,8 +44,7 @@ def transcribe(pcm, prompt=""):
     body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n").encode()
     body += wav_bytes(pcm) + f"\r\n--{boundary}--\r\n".encode()
     req = urllib.request.Request(URL, data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-    try: text = json.loads(urllib.request.urlopen(req, timeout=20).read()).get("text", "")
-    except Exception as e: return ""
+    text = json.loads(urllib.request.urlopen(req, timeout=20).read()).get("text", "")
     text = " ".join(text.split())
     return "" if text.lower().strip() in HALLU or not re.search(r"\w", text) else text
 
@@ -98,13 +98,19 @@ def main():
         try:
             t = transcribe(pcm, state["typed"])
             if t and not stop.is_set(): notify(f"{t} …")
+        except (OSError, ValueError): pass         # only a preview; the finished phrase is retried and reported
         finally: busy.release()
 
     def finalizer():
         while not (stop.is_set() and not fin_q):
             with fin_lock: job = fin_q.pop(0) if fin_q else None
             if job is None: time.sleep(0.03); continue
-            t = transcribe(job, state["typed"])
+            for attempt in (1, 2, 3):                   # the engine may be restarting: don't drop the phrase at once
+                try: t = transcribe(job, state["typed"]); break
+                except (OSError, ValueError):
+                    t = None
+                    if attempt < 3: time.sleep(1.5)
+            if t is None: notify("The speech engine isn't answering, so the last phrase was lost. Press Super+D twice to restart.", 8000, "Dictation problem")
             if t: emit(t, state); notify(f"✔ {t}", 4000, "● Dictating")
     ft = threading.Thread(target=finalizer, daemon=True); ft.start()
 

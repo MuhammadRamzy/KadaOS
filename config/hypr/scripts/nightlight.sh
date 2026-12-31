@@ -5,5 +5,6 @@ if [ "${1:-}" = status ]; then
   pgrep -x wlsunset >/dev/null && echo '{"text":"󰖔","class":"on","tooltip":"Night light ON (Super+F11)"}' \
                                 || echo '{"text":"󰖨","class":"off","tooltip":"Night light off (Super+F11)"}'; exit 0
 fi
+trap 'sleep 0.2; pkill -RTMIN+17 waybar' EXIT     # the bar icon follows at once
 if pkill -x wlsunset; then notify-send -t 1500 "Night light" "Off"
 else setsid -f wlsunset -t 4000 -T 4001 -S 06:30 -s 19:00 >/dev/null 2>&1; notify-send -t 1500 "Night light" "On until you turn it off"; fi

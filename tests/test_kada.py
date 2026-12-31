@@ -16,13 +16,13 @@ def planned(*args):
 
 class Kada(unittest.TestCase):
     def test_every_step_exists(self):
-        for s in planned("--order", "sadhya") + planned("--items", "usbguard"):
+        for s in planned("--order", "sadhya") + planned("--items", "usbguard,space"):
             self.assertTrue((ROOT / "scripts" / f"{s}.sh").exists() or (ROOT / "scripts" / f"{s}.py").exists(), s)
 
     def test_dependencies_come_first_once(self):
         steps = planned("--items", "ai")
         self.assertEqual(steps[:2], ["phase1-base", "phase8-hyprland"], "base and the desktop before the AI layer")
-        self.assertIn("phase3-docker", steps, "the private web search needs Docker")
+        self.assertIn("phase2-dev", steps, "uv runs the AI tools")
         self.assertEqual(len(steps), len(set(steps)))
 
     def test_orders(self):
@@ -38,6 +38,13 @@ class Kada(unittest.TestCase):
 
     def test_bootstrap_is_the_menu(self):
         self.assertIn("Full Sadhya", subprocess.run([str(ROOT / "bootstrap.sh"), "--list"], capture_output=True, text=True).stdout)
+
+    def test_items_without_a_value_stops(self):
+        self.assertEqual(subprocess.run([str(ROOT / "kada"), "--items"], capture_output=True, timeout=10).returncode, 2)
+
+    def test_space_is_independent(self):
+        self.assertEqual(planned("--items", "space"), ["phase18-space"])
+        self.assertNotIn("phase18-space", planned("--order", "sadhya"))
 
 
 if __name__ == "__main__":

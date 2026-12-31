@@ -86,10 +86,11 @@ def run_app():
             self.search.connect("stop-search", lambda *_: self.close())
             self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_start=16, margin_end=16, margin_bottom=16)
             sw = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER); sw.set_child(self.box)
-            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); body.append(self.search); body.append(sw)
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); body.append(self.search)
             self.empty = Adw.StatusPage(icon_name="edit-find-symbolic", title="No matching shortcuts", vexpand=True)
-            self.stack = Gtk.Stack(); self.stack.add_named(body, "list"); self.stack.add_named(self.empty, "empty")
-            tv.set_content(self.stack); self.set_content(tv)
+            self.stack = Gtk.Stack(); self.stack.add_named(sw, "list"); self.stack.add_named(self.empty, "empty")
+            body.append(self.stack)                       # below the search box, which stays put when nothing matches
+            tv.set_content(body); self.set_content(tv)
             self.build()
             key = Gtk.EventControllerKey(); key.connect("key-pressed", self.on_key); self.add_controller(key)
             self.connect("notify::is-active", lambda *_: (not self.is_active()) and self.close())
@@ -148,7 +149,7 @@ def run_app():
             Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.PREFER_DARK)
             Win(self).present()
 
-    return App().run(sys.argv)
+    import gpu; return gpu.integrated(App()).run(sys.argv)
 
 if __name__ == "__main__":
     sys.exit(run_app())

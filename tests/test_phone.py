@@ -137,6 +137,36 @@ class Send(Sandbox):
         self.assertEqual(phone.main(["send", str(self.t / "missing")]), 2)
 
 
+class Later(Sandbox):
+    def setUp(self):
+        super().setUp(); old = phone.wake; phone.wake = lambda *a, **k: None; self.addCleanup(setattr, phone, "wake", old)      # no 4 s wait
+
+    def test_waits_for_the_phone_then_goes_out_once(self):
+        f = self.t / "a.pdf"; f.write_text("x"); gone = self.t / "gone.pdf"; gone.write_text("x")
+        away = "[ \"$1\" = -l ] && echo '- Pixel 8: abc_123 (paired)'; exit 0"
+        self.fake("kdeconnect-cli", away); self.fake("adb", 'printf "List\\n"'); self.fake("notify-send", ""); self.fake("gdbus", "exit 1")
+        self.assertEqual(phone.main(["send", "--later", str(f), str(gone)]), 0); self.assertEqual(phone.main(["send", "--later", "-t", "hi there"]), 0)
+        self.assertEqual(phone.status()["waiting"], ["a.pdf", "gone.pdf", "hi there"]); gone.unlink()
+        phone.tick(); self.assertEqual(len(phone.outbox()), 3, "still away: nothing lost")
+        self.fake("kdeconnect-cli", f"[ \"$1\" = -l ] && printf '%s' '{KDE_LIST.splitlines()[0]}'; exit 0"); self.log.unlink()
+        phone.tick(); phone.tick()
+        self.assertEqual([c for c in self.calls() if "--share" in c], [f"kdeconnect-cli -d abc_123 --share {f}", "kdeconnect-cli -d abc_123 --share-text hi there"])
+        self.assertEqual(phone.outbox(), [])
+
+    def test_cancel_and_a_send_that_fails_stays(self):
+        phone.outbox(lambda _: [{"kind": "text", "value": "x", "t": 1e12}]); self.fake("kdeconnect-cli", "exit 1")
+        phone.flush_outbox({"adb_serial": ""}, {"id": "a", "name": "P", "reachable": True}, 1e12); self.assertEqual(len(phone.outbox()), 1)
+        self.assertEqual(phone.main(["unsend"]), 0); self.assertEqual(phone.outbox(), [])
+
+    def test_signal_and_browse(self):
+        self.fake("gdbus", """case "$*" in *GetAll*) echo "({'cellularNetworkType': <'5G'>, 'cellularNetworkStrength': <3>},)";; *mountAndWait*) echo "(true,)";; *getDirectories*) echo "({'/run/x/storage/emulated/0': <'All files'>},)";; esac""")
+        self.assertEqual(phone.kde_signal("a"), "5G"); self.fake("xdg-open", "")
+        self.fake("kdeconnect-cli", f"[ \"$1\" = -l ] && printf '%s' '{KDE_LIST.splitlines()[0]}'; exit 0")
+        self.assertEqual(phone.main(["browse"]), 0); import time; time.sleep(0.3); self.assertIn("xdg-open /run/x/storage/emulated/0", self.calls())
+        self.fake("gdbus", """case "$*" in *getMountError*) echo "('Permission denied',)";; *) echo "(false,)";; esac""")
+        self.assertEqual(phone.main(["browse"]), 1)
+
+
 wspec = importlib.util.spec_from_file_location("watch", ROOT / "config/ai/watch.py")
 watch = importlib.util.module_from_spec(wspec); wspec.loader.exec_module(watch)
 cspec = importlib.util.spec_from_file_location("chat", ROOT / "config/ai/chat.py")
@@ -144,6 +174,15 @@ chat = importlib.util.module_from_spec(cspec); cspec.loader.exec_module(chat)
 
 
 class Integration(Sandbox):
+    def test_unfinished_work(self):
+        old, watch.q = watch.q, lambda *a, **k: json.dumps([{"name": "a", "changed": 2, "ahead": 1, "local": 0}, {"name": "b", "changed": 0, "local": 3}, {"name": "c"}])
+        try: self.assertEqual(watch.dirty_repos(), ["a (2 changed, 1 not pushed)", "b (3 not pushed)"])
+        finally: watch.q = old
+
+    def test_warnings_go_when_their_cause_does(self):
+        a = [{"key": "battery"}, {"key": "disk"}, {"key": "job:1"}, {"title": "saved before keys existed"}]
+        self.assertEqual(watch.still(a, {"disk": ()}), [a[1], a[2]])
+
     def test_watcher_reads_the_phone_link(self):
         self.fake("phone", 'echo \'{"phone-link:abc": ["Phone link is down", "Open KDE Connect"]}\'')
         got = watch.remote_problems(board=self.t / "no-board", phone=self.bin / "phone")

@@ -3,7 +3,7 @@
 #   bash scripts/phase12-embedded.sh          core + cross-compilers + MCU tools + logic analysers
 #   bash scripts/phase12-embedded.sh --core   only what board itself uses (+ network tools)
 # shellcheck disable=SC2024 # setup.log belongs to the invoking user.
-set -u
+set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 log "== phase12 embedded start =="
@@ -29,7 +29,7 @@ sudo install -m644 "$root/config/remote/udev/60-myos-embedded.rules" /etc/udev/r
 for g in dialout plugdev; do
   id -nG "$USER" | grep -qw "$g" || { sudo usermod -aG "$g" "$USER" && log "added $USER to $g (log out and back in once)"; }
 done
-bash "$root/scripts/install-remote.sh" | tee -a "$LOG"
+bash "$root/scripts/install-remote.sh" | tee -a "$LOG" || { log "install-remote FAILED"; exit 1; }
 log "== phase12 embedded done =="
 echo
 echo "Done. Serial ports work now (udev); the dialout group applies after your next login."

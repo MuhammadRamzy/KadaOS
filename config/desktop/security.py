@@ -8,9 +8,11 @@ The fixes are shown, not run: commands that need your password are for you to ru
 buttons. Pentest tooling is separate (seclab, Super+H).
 """
 import getpass, json, re, shutil, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HOME = Path.home()
+SEC_LAST = HOME / ".cache/myos/security-last.json"      # the Security panel shows this while it checks again
 FW_CACHE = HOME / ".cache/myos-security-fw.json"     # firmware check asks the internet: at most once a day
 OK, WARN, BAD, INFO = "ok", "warn", "bad", "info"
 # Things that are supposed to listen on the network here (port → what it is).
@@ -160,6 +162,13 @@ def firmware():
 
 def gather():
     checks = []
+    pool = ThreadPoolExecutor(8)         # the slow reads run side by side; each result is waited for where it's used
+    apt = pool.submit(run, "/usr/lib/update-notifier/apt-check", "--human-readable", timeout=30)
+    fwupd, keys = pool.submit(firmware), pool.submit(ssh_keys)
+    logins = pool.submit(run, "journalctl", "-q", "--since", "-7d", "--no-pager", "-o", "short", "SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10",      # login messages only: 15x faster
+                         "-g", "authentication failure|Failed password|FAILED SU", timeout=30)
+    wifis = pool.submit(run, "nmcli", "-t", "-f", "ACTIVE,SSID,SECURITY", "dev", "wifi", "list", "--rescan", "no")
+    pool.shutdown(wait=False)
     fw = run("systemctl", "is-active", "ufw").stdout.strip()
     checks.append(check("firewall", "Firewall", OK, "On: nothing can connect in unless allowed.") if fw == "active" else
                   check("firewall", "Firewall", BAD, "Off: anything listening is reachable by others on the network.",
@@ -176,13 +185,12 @@ def gather():
                   check("secureboot", "Secure Boot", WARN if sb else INFO, "Off." if sb else "Unknown (mokutil missing).",
                         "Secure Boot stops tampered bootloaders and kernels. Turning it on is a BIOS setting; the NVIDIA driver then "
                         "needs its key enrolled once (Ubuntu asks for a password at the next boot).", None))
-    checks.append(updates_check(run("/usr/lib/update-notifier/apt-check", "--human-readable", timeout=30).stdout,
+    checks.append(updates_check(apt.result().stdout,
                                 run("systemctl", "is-enabled", "unattended-upgrades").stdout.strip() == "enabled"))
-    checks.append(firmware_check(*firmware()))
-    checks.append(ssh_key_check(ssh_keys()))
+    checks.append(firmware_check(*fwupd.result()))
+    checks.append(ssh_key_check(keys.result()))
     checks.append(groups_check(run("id", "-nG").stdout.split()))
-    checks.append(failed_logins_check(run("journalctl", "-q", "--since", "-7d", "--no-pager", "-o", "short",
-                                          "-g", "authentication failure|Failed password|FAILED SU", timeout=30).stdout))
+    checks.append(failed_logins_check(logins.result().stdout))
     sshd = run("systemctl", "is-active", "ssh").stdout.strip() == "active"
     checks.append(check("sshd", "Remote login to this laptop (SSH server)", WARN if sshd else OK,
                         "On: others can try to log in over the network." if sshd else "Off.",
@@ -196,7 +204,7 @@ def gather():
     checks.append(check("lock", "Screen lock", OK if lock and int(lock[1]) <= 600 else WARN,
                         f"Locks after {int(lock[1]) // 60} min idle, and before sleep." if lock else "No automatic lock found.",
                         "" if lock else "An unlocked, unattended laptop is the easiest way in."))
-    wifi = next((l.split(":", 2) for l in run("nmcli", "-t", "-f", "ACTIVE,SSID,SECURITY", "dev", "wifi").stdout.splitlines() if l.startswith("yes:")), None)
+    wifi = next((l.split(":", 2) for l in wifis.result().stdout.splitlines() if l.startswith("yes:")), None)
     if wifi:
         sec = wifi[2] if len(wifi) > 2 else ""
         checks.append(check("wifi", "This Wi-Fi", WARN if not sec.strip() or sec.strip() == "--" else OK,
@@ -217,7 +225,10 @@ def main(argv=None):
     checks = gather()
     order = {BAD: 0, WARN: 1, INFO: 2, OK: 3}
     checks.sort(key=lambda c: order[c["state"]])
-    if "--json" in argv: print(json.dumps({"checks": checks, "summary": summary(checks), "t": time.time()})); return 0
+    if "--json" in argv:
+        out = json.dumps({"checks": checks, "summary": summary(checks), "t": time.time()}); print(out)
+        SEC_LAST.parent.mkdir(parents=True, exist_ok=True); SEC_LAST.touch(0o600); SEC_LAST.write_text(out)
+        return 0
     tty = sys.stdout.isatty()
     col = {OK: "32", WARN: "33", BAD: "31", INFO: "2"}; mark = {OK: "✓", WARN: "!", BAD: "✗", INFO: "·"}
     for c in checks:

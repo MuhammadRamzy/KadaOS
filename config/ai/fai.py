@@ -12,7 +12,7 @@
   fai status                                                     server / model / index status
   fai unload                                                     free the GPU now
 """
-import json, os, re, sqlite3, subprocess, sys, time, urllib.request, urllib.error
+import glob, json, os, re, shutil, sqlite3, subprocess, sys, time, urllib.request, urllib.error
 from pathlib import Path
 
 HOME = Path.home()
@@ -392,7 +392,7 @@ DIAGNOSTICS = [
     r'powerprofilesctl (?:get|list)',
     r'nmcli(?: -t)?(?: -f [A-Za-z0-9_,.-]+)? (?:general(?: status)?|device(?: status| show(?: [\w.-]+)?| wifi(?: list)?)?|connection(?: show)?|radio(?: wifi| wwan)?)',
     r'docker (?:ps(?: -(?:a|q|aq))?|images|info|version|stats --no-stream|(?:volume|network) ls|system df)',
-    r'hyprctl (?:monitors|clients|workspaces|devices|binds|activewindow|version|layers|configerrors)(?: -j| all)?',
+    r'hyprctl (?:monitors|clients|workspaces|devices|binds|activewindow|version|layers|configerrors)(?: -j| all)?', r'hyprctl -j (?:monitors|clients|workspaces|devices|binds|activewindow)',
     r'hyprctl getoption [\w:.-]+',
     r'pactl (?:info|get-default-sink|get-default-source|list(?: short)?(?: sinks| sources)?)',
     r'wpctl (?:status|(?:inspect|get-volume) (?:[0-9]+|@DEFAULT_AUDIO_(?:SINK|SOURCE)@))',
@@ -404,11 +404,12 @@ DIAGNOSTICS = [
     r'apt (?:list(?: --installed| --upgradable)?|(?:policy|show) [\w.+:-]+)',
     r'apt-cache (?:policy|show|search)(?: [\w][\w.+:-]*)?',
     r'(?:snap|flatpak) (?:list|info [\w.-]+)',
-    r'fai status', r'ollama (?:list|ps)', r'fwupdmgr get-devices',
+    r'fai status', r'ollama (?:list|ps|--version|show [\w.:/-]+(?: --(?:modelfile|parameters|template|license))?)', r'fwupdmgr get-devices',
     r'rfkill list(?: bluetooth| wifi)?', r'iw dev(?: [\w.-]+ (?:link|info))?',
     r'swaync-client -(?:D|c)', r'brightnessctl(?: -m)? (?:info|get)',
     r'upower (?:-e|-d|-i /org/freedesktop/UPower/devices/[\w]+)',
-    r'(?:which|whereis) [\w.-]+', r'(?:date|locale|fc-list)',
+    r'(?:which|whereis)(?: -a)?(?: [\w.+-]+){1,8}',
+    r'(?:claude|codex|agy|node|npm|pnpm|yarn|bun|deno|python3?|pip3?|uv|git|gh|docker|code|gcc|g\+\+|clang|cmake|make|go|rustc|cargo|java|ffmpeg|kitty|nvim|vim|tmux|hyprctl|waybar) --version', r'(?:date|locale|fc-list)',
     r'(?:vmstat|iostat)(?: [0-9]{1,2} [0-9]{1,2})?',
     r'top -b -n ?1', r'lsof -i(?: -P)?(?: -n)?',
 ]
@@ -444,18 +445,161 @@ def diagnostic_argv(cmd):
     return argv
 
 
-def run_readonly(cmd):
-    try: argv = diagnostic_argv(cmd)
+# What may follow a pipe: programs that only reshape the text they are given, with no file names and no way to start anything.
+FILTERS = {
+    'head': r'(?:-n ?-?\d+|-\d+)?', 'tail': r'(?:-n ?[+-]?\d+|-\d+)?', 'wc': r'(?:-[lwcm]+)?', 'uniq': r'(?:-[cdui]+)?', 'cat': r'',
+    'sort': r'(?:-[hnrufV]*(?:k ?\d+(?:,\d+)?[hnr]*)?(?: |$))*', 'column': r'(?:-t)?', 'nl': r'', 'tac': r'',
+}
+
+
+def filter_argv(argv):
+    """A stage after a pipe: validated argv, or ValueError."""
+    prog, args = argv[0], argv[1:]
+    if prog in FILTERS: ok = re.fullmatch(FILTERS[prog], ' '.join(args))
+    elif prog in ('grep', 'egrep'):          # flags, then exactly one pattern: never a file
+        rest = list(args)
+        while rest and re.fullmatch(r'-[ivnwxcoEFPABCm]*\d*', rest[0]):
+            flag = rest.pop(0)
+            if flag[-1] in 'ABCm' and rest and rest[0].isdigit(): rest.pop(0)
+        ok = len(rest) == 1 and not rest[0].startswith('-')
+    elif prog == 'cut': ok = args and all(a.startswith('-') and re.match(r'-[dfc]', a) or i and args[i - 1] in ('-d', '-f', '-c') for i, a in enumerate(args))
+    elif prog == 'tr': ok = 1 <= len(args) <= 3
+    elif prog == 'awk': ok = len(args) == 1 and re.fullmatch(r'\{\s*print(?:\s+\$(?:\d+|NF)(?:\s*,\s*\$(?:\d+|NF))*)?\s*\}', args[0])
+    else: ok = False
+    if not ok: raise ValueError(f"'{prog}' can't follow a pipe that way; use head, tail, grep PATTERN, sort, uniq, wc, cut or tr")
+    return argv
+
+
+# Look at names, sizes and types of files (never their contents), anywhere that isn't secret. exiftool: photo details, in the home folder.
+LOOK = {'ls': r'-[alhtrSd1AF]+|--(?:all|human-readable)', 'du': r'-[shcax]+|-h?d ?\d|--max-depth=\d|--(?:summarize|human-readable|apparent-size)',
+        'stat': r'', 'file': r'-b', 'exiftool': r'', 'realpath': r'', 'tree': r'-[adhs]+|-L\d'}
+
+
+def look_argv(argv, cwd):
+    prog, flags, paths = argv[0], [], []
+    args = re.sub(r'(^|\x00)(-h?d|-L|--max-depth)\x00(\d)(?=\x00|$)', lambda m: m[1] + m[2] + ('=' if m[2][1] == '-' else '') + m[3], '\x00'.join(argv[1:]))
+    for a in args.split('\x00') if args else []:
+        if a.startswith('-'):
+            if not re.fullmatch(LOOK[prog], a): raise ValueError(f'{prog} {a} is not allowed here')
+            flags.append(a); continue
+        p = os.path.join(cwd, os.path.expanduser(a))
+        paths += (re.search(r'[*?\[]', a) and sorted(glob.glob(p))[:200]) or [p]      # no match: the program itself says so
+    for p in paths:
+        real = os.path.realpath(p)
+        if SECRET.search(p) or SECRET.search(real): raise ValueError('that place may hold secrets')
+        if prog == 'exiftool' and not Path(real).is_relative_to(HOME.resolve()): raise ValueError('exiftool is limited to the home folder')
+        if prog == 'exiftool' and not os.path.isfile(real): raise ValueError('no such file')
+    return [prog, *flags, '--', *(paths or [cwd])] if prog != 'exiftool' else [prog, *paths]
+
+
+FIND = {'-name': r'.+', '-iname': r'.+', '-type': r'[fdl]', '-maxdepth': r'\d', '-mindepth': r'\d', '-mtime': r'[+-]?\d+', '-mmin': r'[+-]?\d+', '-size': r'[+-]?\d+[ckMG]?', '-path': r'.+'}
+
+
+def find_argv(argv, cwd):
+    """find with name, type, age and size tests only: nothing that runs, deletes or writes."""
+    args, places = argv[1:], []
+    while args and not args[0].startswith(('-', '(', '!')): places.append(args.pop(0))
+    tests = list(args)
+    while tests:
+        t = tests.pop(0)
+        if t in ('-o', '-not', '!', '-empty', '-print'): continue
+        if t not in FIND or not tests or not re.fullmatch(FIND[t], tests.pop(0)): raise ValueError(f'find {t} is not allowed here')
+    return ['find', *look_argv(['realpath', *(places or ['.'])], cwd)[2:], *args]
+
+
+def _stages(tokens, cwd):
+    """One pipeline's tokens → ([argv, …], the folder it leaves you in), or ValueError."""
+    pipe, groups = [], [[]]
+    for t in tokens:
+        if t == '|': groups.append([])
+        else: groups[-1].append(t)
+    for a in groups:
+        if not a: raise ValueError('incomplete command')
+        full = os.path.expanduser(a[0])
+        if '/' in full and shutil.which(os.path.basename(full)) == full: a = [os.path.basename(full), *a[1:]]
+        if a[:2] == ['command', '-v']: a = ['which', *a[2:]]
+        if pipe: pipe.append(filter_argv(a))
+        elif a[0] == 'cd':
+            to = os.path.realpath(os.path.join(cwd, os.path.expanduser(a[1]))) if len(a) == 2 else ''
+            if not os.path.isdir(to) or SECRET.search(to): raise ValueError('no such folder')
+            cwd = to; pipe.append(['true'])
+        elif a[0] in ('echo', 'true'): pipe.append(a)
+        elif a[0] == 'find': pipe.append(find_argv(a, cwd))
+        elif a[0] in LOOK: pipe.append(look_argv(a, cwd))
+        elif a[0] == 'cat' and len(a) == 2 and re.search(r'[*?]', a[1]):
+            files = sorted(glob.glob(os.path.expanduser(a[1])))[:12]
+            if not files: raise ValueError(f'nothing matches {a[1]}')
+            pipe.append(['cat'] + [diagnostic_argv(shlex.join(['cat', f]))[1] for f in files])
+        else:
+            if a[0] == 'git' and cwd != os.getcwd(): raise ValueError('use the projects check for other folders')    # a repo's own config can start programs
+            if a[0] == 'hyprctl': a = ['-j' if x == '--json' else x for x in a]
+            pipe.append(diagnostic_argv(shlex.join(a)))
+    return pipe, cwd
+
+
+def readonly_plan(cmd, partial=False):
+    """[(joiner, [argv, …])]: a command line whose every part is known to be read-only, or ValueError. Nothing is run by a shell.
+    partial: keep the good parts; a refused one becomes (joiner, 'why')."""
+    if not isinstance(cmd, str) or not cmd.strip(): raise ValueError('empty command')
+    cmd = re.sub(r'(?<!\S)(?:2>\s*/dev/null|2>&1|</dev/null)(?=$|[\s;|&])', ' ', cmd.strip()).rstrip('; ')
+    cmd = re.sub(r'\$HOME\b|\$\{HOME\}', str(HOME), cmd)
+    if re.search(r'[<>`\n\r]|\$[A-Za-z_({](?!F\b)', cmd): raise ValueError('redirects, variables and $(…) are not allowed; run plain commands')
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars='|&;'); lex.whitespace_split = True; lex.commenters = ''
+    try: tokens = list(lex)
+    except ValueError: raise ValueError('close the quotes')
+    parts = [('', [])]
+    for t in tokens:
+        if t in ('&&', '||', ';'): parts.append((t, []))
+        elif t != '|' and set(t) <= set('|&;'): raise ValueError(f"'{t}' is not allowed")
+        else: parts[-1][1].append(t)
+    if len(parts) > 10: raise ValueError('too many commands at once')
+    plan, cwd = [], os.getcwd()
+    for joiner, toks in parts:
+        try: pipe, cwd = _stages(toks, cwd)
+        except ValueError as e:
+            if not partial: raise
+            pipe = f"skipped `{' '.join(toks)[:80]}`: {e}"
+        plan.append((joiner, pipe))
+    if not any(isinstance(p, list) and p[0][0] not in ('echo', 'true') for _, p in plan) and any(isinstance(p, str) for _, p in plan):
+        raise ValueError(next(p for _, p in plan if isinstance(p, str)))
+    return plan
+
+
+def run_readonly(cmd, partial=False):
+    try: plan = readonly_plan(cmd, partial)
     except ValueError as e: return f'REFUSED: {e}'
+    if len(plan) == 1 and isinstance(plan[0][1], list) and len(plan[0][1]) == 1 and plan[0][1][0][0] not in ('echo', 'true'): return _run_diagnostic(plan[0][1][0])
+    env = {**os.environ, 'SYSTEMD_PAGER': '', 'PAGER': 'cat', 'GIT_PAGER': 'cat'}
+    outs, code, end = [], 0, time.time() + 25
+    for joiner, pipe in plan:
+        if joiner == '&&' and code or joiner == '||' and not code: continue
+        if isinstance(pipe, str): outs.append(pipe); code = 1; continue
+        data = err = ''
+        for argv in pipe:
+            if argv[0] in ('echo', 'true'): data, code = (' '.join(a for a in argv[1:] if a not in ('-n', '-e')) + '\n') * (argv[0] == 'echo'), 0; continue
+            try: r = subprocess.run(argv, input=data, capture_output=True, text=True, errors='replace', timeout=max(1, end - time.time()), env=env)
+            except FileNotFoundError: data, code, err = '', 127, f"'{argv[0]}' is not installed."; break
+            except subprocess.TimeoutExpired: data, code, err = '', 124, f"{argv[0]} took too long."; break
+            data, code = r.stdout, r.returncode
+            if code and r.stderr.strip(): err = r.stderr.strip()[:300]
+        outs.append(data.strip() or err)
+    return _tidy('\n'.join(o for o in outs if o), code)
+
+
+def _tidy(out, code):
+    out = re.sub(r'(psk|password|secret|token)=\S+', r'\1=<hidden>', out, flags=re.I)
+    return (out[:3500] + '\n…(truncated)') if len(out) > 3500 else (out or f'(no output, exit {code})')
+
+
+def _run_diagnostic(argv):
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=15,
+        r = subprocess.run(argv, capture_output=True, text=True, errors='replace', timeout=15,
                            env={**os.environ, 'SYSTEMD_PAGER': '', 'PAGER': 'cat', 'GIT_PAGER': 'cat'},
                            stdin=subprocess.DEVNULL)
         out = (r.stdout + ('\n' + r.stderr if r.stderr.strip() else '')).strip()
     except FileNotFoundError: return f"'{argv[0]}' is not installed."
     except subprocess.TimeoutExpired: return 'timed out after 15 s'
-    out = re.sub(r'(psk|password|secret|token)=\S+', r'\1=<hidden>', out, flags=re.I)
-    return (out[:3500] + '\n…(truncated)') if len(out) > 3500 else (out or f'(no output, exit {r.returncode})')
+    return _tidy(out, r.returncode)
 
 
 def system_status():
@@ -532,6 +676,7 @@ def sysinfo(refresh=False):
             if len(l.split()) > 1 and not l.startswith(("zram", "loop", "sr"))]
     gpus = [l.split(": ", 1)[-1] for l in q("lspci").splitlines() if re.search(r"VGA|3D|Display", l)]
     nv = q("nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader")
+    hp_fans = '- Fans: the HP firmware runs them. Linux can only switch automatic / full speed (System panel, or ~/.config/hypr/scripts/fans.sh full|auto; no custom speeds); ~2000-2600 RPM is the normal idle speed.\n' if dmi("sys_vendor").upper().startswith("HP") else ""
     info = f"""- Machine: {model} · {cpu.group(1) if cpu else 'CPU unknown'} · RAM {mem[1].split()[1] if len(mem) > 1 else '?'} · disk {disk[0].strip() if disk else '?'}
 - GPU: {'; '.join(gpus) or 'unknown'}{f' (NVIDIA driver: {nv})' if nv else ''}
 - OS: {osr.get('PRETTY_NAME', '').strip('"')} · kernel {q('uname', '-r')}
@@ -539,10 +684,9 @@ def sysinfo(refresh=False):
 - Setup repo: ~/KadaOS (scripts/, config/, docs/). Guides: docs/HYPRLAND_GUIDE.md, docs/AI_GUIDE.md, docs/STATUS.md.
 - Hyprland config ~/.config/hypr (generated from ~/KadaOS/config; theme via scripts/theme.py). Self-test: bash ~/KadaOS/scripts/desktop-check.sh
 - Services: Docker, Tailscale, Ollama (user: ollama-local), system-adapt (power/focus/health), swaync, waybar, hypridle.
-- Fans/thermals are controlled by the HP firmware (no Linux fan control); ~2000-2600 RPM is the normal idle speed.
-  Heat/fan noise mostly comes from CPU/GPU load or the power profile (Super+Shift+P). The local AI model on the GPU draws 10-35 W while busy
+{hp_fans}- Heat and fan noise mostly comes from CPU/GPU load or the power profile (Super+Shift+P). The local AI model on the GPU draws 10-35 W while busy
   and unloads after 5 idle min (`fai unload` frees it now).
-- Backups: restic → external HDD /mnt/backup-hdd (~/Scripts/backup.sh). Power modes: Super+Shift+P. Settings app: Super+I.
+- Backups: restic → external HDD "Common Files" (myos-backup.timer, ~/Scripts/backup.sh). Power modes: Super+Shift+P. Settings app: Super+I.
 """
     SYSINFO.parent.mkdir(parents=True, exist_ok=True); SYSINFO.write_text(info); return info
 
@@ -619,7 +763,21 @@ class MdOut:
         self.buf = ""
 
 
+def everyday(question):
+    """Alarms, apps, music, volume… (voice and the Ask window): the chat's own code does them. None = not one of those."""
+    here = Path(__file__).resolve().parent / "chat.py"
+    if not here.exists(): return None
+    try:
+        import importlib.util
+        sp = importlib.util.spec_from_file_location("chat", here); chat = importlib.util.module_from_spec(sp); sp.loader.exec_module(chat)
+        actions = chat.EVERYDAY and chat.EVERYDAY.route(question)
+    except Exception: return None          # anything wrong here must not stop a normal answer
+    return "".join(p for k, p in chat.everyday_stream(actions) if k == "token") if actions else None
+
+
 def system_agent(question, text="", show=print, max_steps=6, snapshot=""):
+    if not text and not snapshot and (done := everyday(question)):
+        show(done, flush=True); return done
     prompt = SYS_PROMPT.format(info=sysinfo())
     if snapshot:
         prompt = prompt.replace("FIRST call `status` (live overview).", "Use the supplied live status snapshot first.")

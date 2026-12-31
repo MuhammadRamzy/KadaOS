@@ -17,6 +17,7 @@ Type `help` there for everything you can type.
 - [Obsidian notes](OBSIDIAN.md) (optional).
 
 ## Making it yours
+- [Build your own with your agent](BUILD_WITH_YOUR_AGENT.md): take single ideas for your own machine, without installing KadaOS.
 - [Adapting KadaOS](ADAPTING.md): colours, shortcuts, launcher entries, the AI model, startup, turning features off.
 - [Testing](TESTING.md): `bash tests/run-all.sh`, 1,100+ checks, off-screen and safe while you work.
 

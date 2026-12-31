@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Theme, desktop-integration and installer checks for Hydration, all in sandbox HOMEs.
 
-Never touches the live desktop: systemctl, swaync-client and update-desktop-database are stubbed.
+Never touches the live desktop: systemctl and update-desktop-database are stubbed.
 """
 import ast
 import json
@@ -26,10 +26,6 @@ def check(name, ok, detail=""):
 
 def section(title):
     print(f"\n{title}", flush=True)
-
-
-def is_hydration_button(action):
-    return "myos-hydration" in action.get("command", "")
 
 
 section("Theme (generated from scripts/theme.py)")
@@ -59,20 +55,8 @@ with tempfile.TemporaryDirectory() as t:
                 pass
     check("committed configs match a fresh theme regen (no drift)", not drift, drift)
 
-swaync = json.loads((ROOT / "config/swaync/config.json").read_text())
-actions = swaync["widget-config"]["buttons-grid"]["actions"]
-buttons = [a for a in actions if is_hydration_button(a)]
-check("notification centre has exactly one Hydration button", len(buttons) == 1, buttons)
-if buttons:
-    b = buttons[0]
-    check("Hydration button opens the panel and closes the centre first",
-          "swaync-client -cp" in b["command"] and "myos-hydration panel" in b["command"], b)
-    check("Hydration button uses a Nerd Font glyph + label like its neighbours",
-          re.fullmatch(r"[\U000F0000-\U000FFFFF] {3}Hydration", b["label"]), repr(b["label"]))
-    labels = [a["label"].split()[-1] for a in actions]
-    check("Hydration sits before Settings and Power", labels.index("Hydration") < labels.index("Settings") < labels.index("Power"), labels)
-theme_src = (ROOT / "scripts/theme.py").read_text()
-check("theme.py defines the Hydration button (survives regen)", 'btn("\\U000F058C", "Hydration", "~/.local/bin/myos-hydration panel")' in theme_src)
+panel_src = (ROOT / "config/desktop/panel.py").read_text()
+check("control center has one Hydration shortcut that opens the panel", panel_src.count('f"{LB}/myos-hydration panel"') == 1)
 check("Hydration panel follows the dark Graphite scheme", "PREFER_DARK" in (ROOT / "config/desktop/hydration_panel.py").read_text())
 check("panel shows times on a 12-hour clock", "%I:%M %p" in (ROOT / "config/desktop/hydration_panel.py").read_text())
 
@@ -120,17 +104,13 @@ case "$*" in
 esac
 exit 0
 """)
-    for name in ("swaync-client", "update-desktop-database"):
+    for name in ("update-desktop-database",):
         (stub / name).write_text("#!/bin/sh\nexit 0\n")
     for f in stub.iterdir():
         f.chmod(0o755)
     (home / ".config/hypr").mkdir(parents=True)
     (home / ".config/hypr/hyprland.conf").write_text(
         "\n".join(l for l in hypr if l not in lines) + "\n")
-    (home / ".config/swaync").mkdir()
-    old = json.loads(json.dumps(swaync))
-    old["widget-config"]["buttons-grid"]["actions"] = [a for a in actions if not is_hydration_button(a)]
-    (home / ".config/swaync/config.json").write_text(json.dumps(old, indent=2, ensure_ascii=False) + "\n")
     (home / ".local/share/myos").mkdir(parents=True)
     (home / ".local/share/myos/run.py").write_text("# older launcher\n")
     (home / ".config/myos").mkdir()
@@ -164,8 +144,6 @@ exit 0
     check("built helper exits cleanly without a compositor", h.returncode == 3, h.returncode)
     live_hypr = (home / ".config/hypr/hyprland.conf").read_text()
     check("Hyprland startup line added once", live_hypr.count("myos-hydration.service") == lines[0].count("myos-hydration.service"))
-    live_sw = json.loads((home / ".config/swaync/config.json").read_text())["widget-config"]["buttons-grid"]["actions"]
-    check("notification-centre button added once", sum(map(is_hydration_button, live_sw)) == 1)
     check("launcher updated with Hydration actions", (home / ".local/share/myos/run.py").read_text() == run_src)
     check("existing settings preserved", json.loads((home / ".config/myos/hydration.json").read_text()) == {"interval": 60})
     first = backups()
@@ -174,9 +152,7 @@ exit 0
     r = install()
     check("reinstall succeeds", r.returncode == 0, r.stderr[-400:])
     check("reinstall is idempotent (no changes, no new backups)", backups() == first, backups())
-    check("reinstall keeps one startup line and one button",
-          (home / ".config/hypr/hyprland.conf").read_text() == live_hypr
-          and sum(map(is_hydration_button, json.loads((home / ".config/swaync/config.json").read_text())["widget-config"]["buttons-grid"]["actions"])) == 1)
+    check("reinstall keeps one startup line", (home / ".config/hypr/hyprland.conf").read_text() == live_hypr)
 
     (stub / "enabled").unlink()  # user turned off "Start after login"
     r = install()
@@ -192,8 +168,6 @@ exit 0
     check("uninstall succeeds and stops/disables the service", r.returncode == 0 and "disable --now myos-hydration.service" in calls, r.stderr + calls)
     check("uninstall removes every installed file", not any(p.exists() for p in targets), [str(p) for p in targets if p.exists()])
     check("uninstall removes the Hyprland line", "myos-hydration" not in (home / ".config/hypr/hyprland.conf").read_text())
-    check("uninstall removes the notification-centre button",
-          not any(map(is_hydration_button, json.loads((home / ".config/swaync/config.json").read_text())["widget-config"]["buttons-grid"]["actions"])))
     check("uninstall keeps settings and backups", (home / ".config/myos/hydration.json").exists() and backups())
 
 print(f"\nConfig/installer suite: {sum(RESULTS)}/{len(RESULTS)} passed.")

@@ -27,7 +27,9 @@ them. The icon is dim when the phone isn't reachable and shows the phone's batte
 | You want | Do |
 |---|---|
 | Laptop → phone: a file | Files: right-click → Scripts → **Send to phone** · or `phone send FILE…` |
-| Laptop → phone: a link or text | `phone send https://…` · `phone send -t "text"` |
+| Laptop → phone: a link or text | the box in the Phone panel · `phone send https://…` · `phone send -t "text"` |
+| The phone is away | the panel (or `phone send --later …`) keeps it up to 7 days and sends it when the phone is back, checked every 5 minutes · `phone unsend` cancels |
+| See the phone's files | Phone panel → **Browse the phone's files** · `phone browse` (Wi-Fi; allow "Filesystem expose" in KDE Connect on the phone) |
 | Phone → laptop: anything | On the phone: **Share → KDE Connect → laptop**. Files land in `~/Downloads` |
 | Copy on one, paste on the other | Nothing to do: the clipboard syncs both ways |
 | Phone notifications | Show up on the laptop by themselves |

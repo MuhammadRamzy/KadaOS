@@ -8,7 +8,7 @@
 #
 # Sections: 1 syntax + wiring of every file · 2 unit tests · 3 Hydration feature suite ·
 # 4 every native app off-screen (UI/UX/theme/readability) · 5 live laptop checks (read-only) ·
-# 6 security tool catalogue. Screenshots of every screen: $XDG_RUNTIME_DIR/myos-ui-shots/
+# 6 security tool catalogue · 7 machine health (scripts/healthcheck.sh). Screenshots of every screen: $XDG_RUNTIME_DIR/myos-ui-shots/
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root" || exit 1
@@ -56,6 +56,7 @@ if [ "$mode" != --offline ]; then
     bold "5 · This laptop, live"; echo "  (skipped: run inside the Hyprland session)"
   fi
   section "6 · Security workbench tool catalogue (presence only)" bash scripts/security-check.sh
+  section "7 · Machine health (services, disk, backup, hardware, network)" bash scripts/healthcheck.sh
 fi
 
 bold "Summary ($(( $(date +%s) - start ))s)"

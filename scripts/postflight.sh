@@ -38,10 +38,11 @@ tool() {
   block lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS
   block df -h / "$HOME"
   block du -sh "$HOME/.cache" "$HOME/.local/share/containers" "$HOME/.local/share/uv" 2>/dev/null
-  if mountpoint -q /mnt/backup-hdd; then
-    printf 'External HDD: mounted at `/mnt/backup-hdd`.\n'
+  hdd="/run/media/$USER/Common Files"
+  if mountpoint -q "$hdd"; then
+    printf 'External HDD: mounted at `%s`.\n' "$hdd"
   else
-    printf 'External HDD: **not mounted** at `/mnt/backup-hdd`.\n'
+    printf 'External HDD: **not mounted** at `%s`.\n' "$hdd"
   fi
   section 'Security and services'
   block systemctl --failed --no-legend
@@ -84,7 +85,7 @@ tool() {
   else
     printf 'Restic password file: missing.\n'
   fi
-  if [ -d /mnt/backup-hdd/07-Backups/restic/keys ]; then
+  if [ -d "$hdd/myos-backup/restic/keys" ]; then
     printf 'Restic repository: initialized on external HDD.\n'
   else
     printf 'Restic repository: not initialized on external HDD.\n'

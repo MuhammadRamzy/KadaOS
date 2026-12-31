@@ -1,33 +1,74 @@
 # Security workbench
 
-**Super+H** opens the security menu. Choose a GUI to open it, or a command-line tool to read its help in a terminal. The menu never supplies a target or starts a scan for you. `seclab list` shows the catalogue; `seclab check` reports missing commands. A presence check does not prove every tool works.
+**Super+H** opens one searchable list of 67 tools and their workbench actions. The title shows the active
+engagement. Search for a tool name, such as `tshark`, or an action, such as **certificate**, **APK**, **SMB dialects**,
+or **secret scan**. A tool row opens its actions. An action row goes straight to the relevant picker or terminal.
+Rows show missing executables and other known prerequisites. **Start: Security lab** opens the same menu
+from the workbench-installed layout.
+
+### Start with evidence
+
+1. Choose **Start or choose an engagement…** and create or select a job under `~/Engagements/`.
+2. Put original captures, binaries, APKs, rules, and project checkouts in its `loot/` folder. Use `scans/` for prior
+   results. A file picker shows paths relative to the folder and passes the selected absolute path to the tool.
+3. Try **tshark · Summarize protocols in a saved capture** or **binary-hardening**. The terminal starts in the
+   engagement folder, displays the exact output paths, and keeps the window available for review.
+
+The timeline in `log.md` records the action, input or endpoint, exit status, and links to the output. Consecutive
+runs get unique filenames. Structured results such as Nmap XML, LDAP LDIF, iPerf JSON, and derived PCAPNG files
+are linked alongside the transcript. APK decode trees and generated SBOMs get their own paths under `loot/`.
+Saved JSON and JSONL can be formatted with jq. Text reports open in a restricted pager.
+
+Useful supplementary actions include capture metadata, a first-1,000-packet slice, capture merging, local
+capture-permission checks, ELF headers, binary hardening, PEM certificate metadata, redacted secret checks,
+local Metasploit database status, and the isolated VM network status. The Trivy and Grype cards look for cached
+database metadata and display a date when available. Java is checked for Android decompilation. Volatility
+requires symbols matching the captured OS. The wireless report checks the interface type, bus, driver, and
+monitor-mode support. Hashcat’s backend inventory checks the GPU runtime separately from executable presence.
+
+### Run an authorized check
+
+Use **Engagements… → Add authorized scope…**. The scope picker offers the same option when a recipe has
+no compatible target yet. Review the entry and choose **I confirm this is authorized**. The CLI also asks for
+confirmation when adding entries.
+
+| Scope entry | Use |
+|---|---|
+| `10.66.0.12` or `10.66.0.0/24` | Numeric host or network. Single-host recipes require an individual host. LAN discovery accepts a single IPv4 address or a range no larger than a /24. |
+| `lab.example` | Name and its subdomains. Choose a concrete name for a DNS check or add the exact URL for an HTTP check. |
+| `https://lab.example:8443/status` | Exact HTTP(S) endpoint, including its port and path. |
+| `ldap://10.66.0.12:389` | Anonymous Root DSE query to a numeric LDAP(S) endpoint. LDAPS needs a trusted certificate covering that IP. |
+| `lab.example=10.66.0.12` | Explicit address for a name, with the IP or containing network authorized separately. Add one pin per selected name. |
+| `resolver=10.66.0.53` | Explicit lab DNS server for A, MX, and TXT queries. Authorize its IP separately. |
+
+Select an entry and review the displayed command and endpoint. Press **Enter** in the terminal to execute.
+Edits are parsed into arguments and checked again. A changed command or destination needs a fresh confirmation.
+The CLI accepts the same recipe IDs and scope rules.
 
 ```sh
-seclab ai "Explain the difference between a SYN scan and a connect scan"
-seclab why 'a command that failed' --code 1
-seclab rag "Where is the lab isolation guide?"
-seclab wifi                    # list local wireless interfaces, without changing them
-seclab nmap --help              # explicit tool arguments pass through unchanged
+seclab new home-lab
+seclab scope add 10.66.0.12 10.66.0.53 resolver=10.66.0.53 lab.example lab.example=10.66.0.12
+seclab recipes
+seclab preview web-headers
+seclab run nmap-quick 10.66.0.12
+seclab run ldap-rootdse ldap://10.66.0.12:389
 ```
 
-AI uses the existing local `fai` helper. It explains and drafts; it does not execute its suggestions. `why` also accepts piped error output. Review commands before running them. Use targets you own or are authorized to test; keep vulnerable targets in isolated VMs or containers, never bridged onto the home LAN.
+Named endpoints use their explicit pins instead of implicit DNS lookups. HTTP checks keep the URL host for
+HTTP Host and TLS verification, bypass proxies, and stop at the selected response. DNS checks send a
+non-recursive question to the scoped resolver. A cache miss or refusal can be a valid result. SMB checks
+are limited to anonymous share inventory or one host’s dialect negotiation. Masscan has a configuration
+preview. The WordPress check requests only headers for `readme.html` below the selected base path.
 
-## Engagements (scope + saved results)
+`web-dirs`, `web-nikto`, `web-fingerprint` and `nmap-vuln` run as before, now against one in-scope host or web address and after the same
+review step. A plain host or IP means its `http://` page; a network is refused. The menu uses local interface and neighbor state for ARP diagnostics and saved reports for route
+traces. Mobile cards use client provenance and existing device evidence. Trace cards open saved traces.
+Wireless, exploitation-framework, and credential tools offer local diagnostics, provenance, or saved
+evidence. ZAP opens a working session copy in Safe mode with unsolicited requests disabled.
 
-Keep each authorized job in `~/Engagements/NAME/` (`scope.txt`, `notes.md`, `log.md`, `scans/`, `loot/`).
-Super+H → **Start an engagement** / **Run a recipe**, or from a terminal:
-
-```sh
-seclab new home-lab            # creates the folder and makes it active
-seclab scope add 192.168.56.0/24 lab.example.com
-seclab recipes                 # nmap-quick, nmap-services, nmap-full, web-fingerprint, web-dirs, web-nikto, smb-shares
-seclab run nmap-services 192.168.56.10
-```
-
-`seclab run` **refuses any target outside the active scope** (IP inside a listed CIDR, an exact host, or a
-subdomain of a listed domain). Output is saved to `scans/<time>-<recipe>-<target>.txt` (nmap also writes
-`-oA` files), and each run appends a line to `log.md` for the report timeline. Recipes are fixed argv
-lists, never a shell. List only targets you are authorized to test.
+`seclab list` and `seclab check` inventory the catalogue. `seclab open TOOL` opens a tool card directly.
+Explicit arguments such as `seclab nmap --help` still pass through to that tool. The workbench scope gate
+covers `seclab run`; use the engagement’s rules of engagement when invoking a tool directly.
 
 ## Findings and the report
 
@@ -70,9 +111,23 @@ JADX, Cutter and cloud binaries use versioned upstream downloads with SHA-256 pi
 
 Metasploit installation expects the Rapid7 repository to be configured already (as it is on this laptop); a fresh machine needs the vendor repository first. Ghidra and ZAP use the existing snap route. Core tools remain the responsibility of `phase6-ai-security-lab.sh`. The extras script does not enable services or modify wireless interfaces.
 
-## Current verification — 2026-09-26
+## Verification for this revision — 2026-12-31
 
-The catalogue contains 67 commands. Initially four were missing; enum4linux-ng, JADX 1.5.6 and Cutter 2.5.0 were installed and verified with help/version commands. Stegseek was subsequently installed in the user terminal and its 0.6 version check passed. **All 67 commands are now present.** Cutter's bundled Qt backend uses XWayland on this laptop; its version check succeeds despite a Wayland-plugin warning. Tools already present were preserved, not reinstalled. Full per-tool functional validation against lab targets has not been performed.
+Command options were checked against installed command help, installed manuals, or bundled help. BIND’s
+help command could not initialize a socket in the sandbox, so its installed `dig(1)` manual supplied the
+flag checks. Cutter’s AppImage could not open its Qt help in the sandbox. Its embedded parser describes
+the positional filename. ZAP’s installed help and settings classes document `-silent`, `-session`, and
+`view.mode=safe`. WhatWeb’s packaged launcher failed loading a Ruby file, so the card offers saved review
+and the fixed HTTP header check. Gitleaks on this laptop uses `detect --no-git --redact`.
+
+Tests cover scope, address pinning, typed endpoints, argument quoting, engagement setup, and evidence links.
+A terminal fixture verified the Enter gate with a fake command. A synthetic offline capture exercised
+`capinfos`, `tshark`, and `editcap`. GUI startup, real target behavior, device permissions, DB readiness,
+GPU backends, and cache compatibility remain unverified. Keep source evidence restricted and use a working
+copy for tools that save project or session state.
+
+In Super+Space, **Security tool:** cards open that tool's action list (`seclab open NAME`) and **Security recipe:** cards open the
+command for review (`seclab preview ID`).
 
 ## Restore desktop changes
 

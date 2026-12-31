@@ -161,10 +161,10 @@ def watch_idle(look):
         time.sleep(30)
 
 
-def attention_wanted(addr, opened, now, last, focused):
+def attention_wanted(addr, opened, now, last):
     """Flash for urgent>>addr? Not for a window that is just appearing (GTK marks new windows urgent ~20 ms
-    before they open), not for the focused one, and at most once a minute per window."""
-    if addr == focused or now - opened.get(addr, -1e9) < 2 or now - last.get(addr, -1e9) < 60: return False
+    before they open), and at most once a minute per window."""
+    if now - opened.get(addr, -1e9) < 2 or now - last.get(addr, -1e9) < 60: return False
     last[addr] = now
     return True
 
@@ -175,8 +175,7 @@ def watch_hyprland():
     def later(addr):
         try:
             time.sleep(0.5)                              # let an opening window open (and take focus) first
-            focused = json.loads(hyprctl("activewindow", "-j") or "{}").get("address")
-            if attention_wanted(addr, opened, time.monotonic(), last, focused): show("attention", addr)
+            if attention_wanted(addr, opened, time.monotonic(), last): show("attention", addr)
         except ValueError:
             pass
         finally:

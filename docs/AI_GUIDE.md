@@ -31,16 +31,28 @@ For a voice question, say **“ask using my files about …”** to use indexed 
 Ask about your system with Super + Z, `ai <question>` in the terminal, or "Troubleshoot on my system" in the selection menu.
 The AI then checks the laptop live before answering:
 1. It calls a **status** tool: battery and time left, power mode, temperatures, fan, GPU, memory, disk, key services, containers, network and top processes.
-2. If needed, it runs **read-only** diagnostics such as `journalctl`, `systemctl status` or `nmcli`.
+2. If needed, it runs **read-only** commands such as `journalctl`, `hyprctl monitors` or `du -sh ~/Downloads/* | sort -rh | head`, without asking.
 3. It searches the setup docs to answer "how do I…" questions about this setup.
 
 **Safety:**
-- It **cannot change anything**. Commands come from a read-only allow-list, and it refuses anything that would restart, delete, change settings, use sudo, use pipes or read secrets.
+- Commands that run without asking come from a read-only allow-list, checked part by part and never passed to a shell ([ADR 0024](decisions/0024-assistant-looks-freely-asks-to-change.md)). Redirects, sudo, secrets and anything that restarts, deletes or changes settings are refused or need your approval.
 - When a fix is needed, it shows you the exact command to run, and you decide. The allow-list validates complete commands and options; unrestricted environment dumps, container inspection and mutating flags are refused. File-content reads are limited to setup docs, Hyprland configuration and selected system metrics. Other diagnostics are suggested for you to run manually.
 - The commands it ran are listed in grey as `⟩ …`, so you can see what it checked.
 - **Explain error with laptop facts** takes a live read-only status snapshot on demand, shows those facts under the answer, and may look up relevant setup docs. It never runs the proposed fix.
 
 Examples: "why is my battery draining?", "is anything broken?", "what's using my RAM?", "why no sound?", "how do I change my wallpaper here?"
+
+**Looking is instant, changing asks.** Read-only commands run at once, pipes included (`du -sh ~/Downloads/* | sort -rh | head`): Python checks every
+part against a list and starts it without a shell. Anything else asks first. It can read your files, write a file (you approve; the old version is
+kept beside it) and open it. If you say no twice, or three steps in a row fail, it stops and answers with what it knows.
+
+**About this laptop** (`check` / `manage`): what needs you, projects, ports, coding agents, disk, security, system updates, battery wear, Downloads, fans. Ask in plain
+words or type /needs /projects /agents /task /ports /disk /security /battery.
+
+**Everyday requests** (chat, voice and Super+Space) are handled by plain code (`config/ai/everyday.py`), not the model, so they work in under a second:
+- Alarms, timers, reminders: "wake me at 6:30 tomorrow", "timer 25 min tea", "remind me every weekday at 9 to stand up", "snooze", "cancel all alarms". Same thing in a terminal: `alarm`. They survive a restart; they can't wake a sleeping laptop.
+- Apps, sites and folders: "open Spotify", "open youtube", "open downloads". Only installed apps and your own folders, never commands.
+- Music: "play <song or artist>" (your Music folder first, then YouTube without video), then "pause", "next", "stop the music", "what's playing".
 
 **Remote devices** (Super+Z): "are my Pis online?", "what's failing on pi5?", "start `make` on pi5 and tell me when it's done".
 Status, logs, network and jobs are read-only. Running commands, jobs and reboots ask first. See [REMOTE.md](REMOTE.md#ask-the-assistant).
@@ -62,13 +74,13 @@ Status, logs, network and jobs are read-only. Running commands, jobs and reboots
 |---|---|
 | You unplug | Power saver and 60 Hz. Plugging in switches to balanced and 165 Hz. A manual choice with Super + Shift + P lasts until the next plug or unplug |
 | A window goes fullscreen | Do not disturb turns on, and turns off again when you leave fullscreen |
-| Every 10 min | Checks disk usage above 90%, failed services, CPU at 95°C or more, low RAM and overdue backups (7 days or more). Each warning repeats at most every 6 h |
+| Every 5 to 10 min | Checks low disk space, failed services, overheating, low RAM and overdue backups (7 days or more). Each warning comes once and repeats at most every 6 h (backups: once a day) |
 
 ## Bar and control center
-- **Robot icon:** gold means the model is on the GPU. Click it to ask, right-click to unload it.
+- **Robot icon:** blue means the model is on the GPU. Click it for the Assistant panel (ask, AI tools, model, coding agents), right-click to unload it.
 - **Red REC badge:** shows while live dictation is on. Click it to stop.
 - **GPU memory:** the speech engine (whisper-server, about 0.8 GB of video memory) starts when you begin dictating and stops 2 minutes after the worker exits, including automatic silence stops. Starting another recording keeps it running.
-- **Control center** (Super + N): has **Ask AI**, **Voice question**, **Find files**, and **Dictate** buttons.
+- **Control center** (Super + N): has **Assistant**, **Find files** and **Dictate**; add **Talk** (voice question) and **Copy text** (OCR) with its pencil button.
 
 ## Settings
 Settings live in `~/.config/local-ai/config.json`:
@@ -99,6 +111,7 @@ Model changes apply to new `fai` calls immediately; restart existing agent sessi
 - `bash scripts/desktop-check.sh` checks desktop services, AI installation mirrors, models, and a local answer. `--ui` skips model/agent checks.
 - `python3 -m unittest discover -s tests -v` runs offline regression tests without recording audio, typing, or running model-generated commands.
 - `systemctl --user status docs-index` shows indexing status; a battery skip is logged explicitly. Ambiguous zero-watt battery readings are sampled for up to 90 seconds before indexing.
+- Assistant quality, with the real model (about a minute each): `python3 tests/assistant_answers.py` (does it finish?) and `python3 tests/assistant_eval.py` (right tool?).
 - `why` preserves the previous command. Open a new terminal or run `source ~/.local/share/local-ai/zsh-ai.zsh` to load updated shell hooks.
 - After updating `fai.py`, restart existing agent sessions when convenient to reconnect their MCP server and load the new diagnostic guard. Newly launched desktop AI commands use the installed code immediately.
 

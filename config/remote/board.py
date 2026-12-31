@@ -564,13 +564,14 @@ def forget_hostkeys(name, d=None):
             sh("ssh-keygen", "-R", target, "-f", str(kh), timeout=5)
 
 
-def handle_hostkey_change(name, d, stderr, yes=False):
+def handle_hostkey_change(name, d, stderr):
+    """Only you can approve a changed key: never -y, never without a terminal (board trust shows the fingerprint too)."""
     when = d.get("flashed_at")
     say(warn(f"\n{name} is offering a different host key than before."))
     say(f"  New key: {new_fingerprint(stderr)}")
     if when: say(f"  That's expected: you flashed it on {when}.")
     else: say("  Expected if you reflashed or reinstalled it. If you didn't, someone could be intercepting the connection.")
-    if confirm("Trust the new key?", default=bool(when), yes=yes):
+    if confirm("Trust the new key?", default=False):
         forget_hostkeys(name, d)
         r = sh(*ssh_base(batch=True, extra=["-o", "StrictHostKeyChecking=accept-new"]), name, "true", timeout=15)
         return classify_ssh_error(r.stderr, r.returncode) in ("ok", "remote", "auth")
@@ -582,8 +583,8 @@ def ensure_connected(name, d, interactive=True, yes=False):
     if master_alive(name): return "ok"
     st, stderr = ssh_check(name)
     if st == "hostkey-changed":
-        if interactive and handle_hostkey_change(name, d, stderr, yes): st, stderr = ssh_check(name)
-        else: raise Fail(f"{name}'s host key changed. Run `board forget {name}` if you reflashed it.", HOSTKEY)
+        if interactive and handle_hostkey_change(name, d, stderr): st, stderr = ssh_check(name)
+        else: raise Fail(f"{name}'s host key changed. If you reflashed it: `board trust {name}`.", HOSTKEY)
     if st == "hostkey-unknown":
         if interactive:
             r = sh(*ssh_base(batch=True, extra=["-o", "StrictHostKeyChecking=accept-new"]), name, "true", timeout=15)
@@ -951,7 +952,7 @@ def cmd_ls(a):
             if f.get("throttled"): bits.append(warn("⚠ " + f["throttled"][0]))
             detail = " · ".join(b for b in bits if b)
         elif state == "auth": detail = warn(f"key refused → board copy-id {n}")
-        elif state == "hostkey": detail = warn(f"host key changed → board forget {n}")
+        elif state == "hostkey": detail = warn(f"host key changed → board trust {n}")
         elif state == "serial": detail = "serial " + ("connected" if f.get("serial_present") else "not plugged in")
         else:
             seen = st.get(n, {}).get("seen")
@@ -1639,7 +1640,8 @@ def tunnels():
     out = {}
     for n, v in st.items():
         for t in v.get("tunnels", []):
-            try: os.kill(t["pid"], 0); out.setdefault(n, []).append(t)
+            try:                                 # after a reboot the number may belong to another program
+                if b"ssh" in Path(f"/proc/{t['pid']}/cmdline").read_bytes().split(b"\0")[0]: out.setdefault(n, []).append(t)
             except (OSError, KeyError): pass
     return out
 
@@ -2287,6 +2289,12 @@ def nm_has(con): return sh("nmcli", "-t", "-f", "NAME", "con", "show", timeout=5
 def nm_active(con): return con in sh("nmcli", "-t", "-f", "NAME", "con", "show", "--active", timeout=5).stdout.splitlines()
 
 
+def nm_down(con, what):
+    if not nm_active(con): return
+    r = sh("nmcli", "con", "down", con, timeout=15)
+    if r.returncode != 0: raise Fail(f"Couldn't turn {what} off: {r.stderr.strip()}")
+
+
 def ensure_nm_usb():
     """Laptop side of USB-cable mode: any board gadget (MAC 02:b0:…) gets 10.55.0.1 and DHCP from NetworkManager."""
     if nm_has(NM_USB): return True
@@ -2380,7 +2388,7 @@ def cmd_link(a):
         say(good(f"✓ direct Ethernet on {iface}: devices on the cable get 10.42.0.x, and your Wi-Fi internet is shared."))
         say(dim("  Plug the device in and power it; then `board scan` or `board ssh NAME`. Turn off: board link off"))
     elif a.action == "off":
-        sh("nmcli", "con", "down", NM_ETH, timeout=15); say(good("✓ direct Ethernet off (normal wired networking back)"))
+        nm_down(NM_ETH, "direct Ethernet"); say(good("✓ direct Ethernet off (normal wired networking back)"))
     else:
         on = nm_active(NM_ETH)
         say(f"Direct Ethernet ({iface}): " + (good("on") if on else dim("off")))
@@ -2407,7 +2415,7 @@ def cmd_hotspot(a):
         say(good(f"✓ hotspot '{ssid}' is on.") + f"  password: {hotspot_password()}")
         say(dim("  Boards flashed with `board flash` join it by themselves. Off: board hotspot off"))
     elif a.action == "off":
-        sh("nmcli", "con", "down", NM_HOTSPOT, timeout=15); say(good("✓ hotspot off; Wi-Fi reconnects by itself"))
+        nm_down(NM_HOTSPOT, "the hotspot"); say(good("✓ hotspot off; Wi-Fi reconnects by itself"))
     else:
         on = nm_active(NM_HOTSPOT)
         say(f"Hotspot '{ssid}': " + (good("on") if on else dim("off")) + (f"  password: {hotspot_password()}" if nm_has(NM_HOTSPOT) else ""))
@@ -2541,7 +2549,7 @@ def cmd_doctor(a):
         if f["state"] == "online": check(True, f"{n} online via {f.get('via')}")
         elif f["state"] == "serial": check(True, f"{n} (serial only)")
         elif f["state"] == "auth": check(False, f"{n} refuses your key", f"board copy-id {n}")
-        elif f["state"] == "hostkey": check(False, f"{n} host key changed", f"board forget {n}  (if you reflashed it)")
+        elif f["state"] == "hostkey": check(False, f"{n} host key changed", f"board trust {n}  (if you reflashed it)")
         else: check(False, f"{n} offline", f"board doctor {n}")
     return OK
 
@@ -2569,7 +2577,7 @@ def doctor_device(name):
     st, stderr = ssh_check(name)
     if not check(st in ("ok",), {"ok": "logs in with your key", "auth": "key refused", "hostkey-changed": "host key changed",
                                  "hostkey-unknown": "host key not trusted yet"}.get(st, f"ssh: {stderr.strip()[-120:]}"),
-                 {"auth": f"board copy-id {name}", "hostkey-changed": f"board forget {name}",
+                 {"auth": f"board copy-id {name}", "hostkey-changed": f"board trust {name}  (if you reflashed it)",
                   "hostkey-unknown": f"board ssh {name} (trusts it on first use)"}.get(st, "")):
         return {"auth": AUTH, "hostkey-changed": HOSTKEY}.get(st, FAIL)
     f = probe(name)
@@ -2608,6 +2616,7 @@ def safe_disks(data):
         mps = [m for c in d.get("children", []) or [] for m in (c.get("mountpoints") or []) if m] + \
               [m for m in (d.get("mountpoints") or []) if m]
         if any(m in ("/", "/boot", "/boot/efi", "/home", "[SWAP]") or m.startswith(("/usr", "/var")) for m in mps): continue
+        if any((Path(m) / "myos-backup").exists() for m in mps): continue      # your backup drive
         removable = bool(d.get("rm")) or bool(d.get("hotplug")) or d.get("tran") in ("usb", "mmc") or d["name"].startswith("mmcblk")
         if not removable or d["name"].startswith(("nvme", "loop", "zram", "sr")): continue
         if not d.get("size") or int(d["size"]) < 1 << 30 or int(d["size"]) > 2 << 40: continue
@@ -2923,9 +2932,12 @@ def cmd_backup(a):
                 rate = got / max(0.1, time.time() - t0)
                 print(f"\r  {got * 100 // size:>3}%  {human_bytes(got)} of {human_bytes(size)} · {human_bytes(rate)}/s · "
                       f"{human_secs((size - got) / max(rate, 1))} left   ", end="", flush=True)
-    except KeyboardInterrupt:
-        src.kill(); z.kill(); out.unlink(missing_ok=True); raise Fail("Cancelled; partial image removed.")
-    z.stdin.close(); z.wait(); src.wait()
+        z.stdin.close()
+    except (KeyboardInterrupt, OSError) as e:             # OSError: zstd stopped, usually because this disk is full
+        src.kill(); z.kill(); out.unlink(missing_ok=True)
+        raise Fail("Cancelled; partial image removed." if isinstance(e, KeyboardInterrupt) else
+                   f"Couldn't write the image ({human_bytes(shutil.disk_usage(dest).free)} free in {dest}). Partial image removed.")
+    z.wait(); src.wait()
     print()
     if src.returncode != 0 or z.returncode != 0 or got < size:
         out.unlink(missing_ok=True); raise Fail("Backup incomplete (connection dropped?). Partial image removed.")
@@ -2946,14 +2958,17 @@ def cmd_ferry(a):
     rc, _ = rsync([f"{src}/", f"{name}:{dst}/"])
     if rc: return FAIL
     debs, whls = list(src.glob("*.deb")), list(src.glob("*.whl"))
+    failed = []
     if debs:
-        subprocess.run([*SSH_CMD, "-t", name, f"sudo apt-get install -y {shlex.quote(dst)}/*.deb"], env=ssh_env())
+        r = subprocess.run([*SSH_CMD, "-t", name, f"sudo apt-get install -y {shlex.quote(dst)}/*.deb"], env=ssh_env())
+        if r.returncode: failed.append(".deb packages")
     if whls:
-        venv = f"{remote_path(d)}/.venv" if d.get("project") else ""
-        pip = f"{venv}/bin/pip" if venv else "python3 -m pip"
-        subprocess.run([*SSH_CMD, "-t", name, f"[ -x {venv}/bin/pip ] || python3 -m venv {venv or '~/.venv'}; "
-                                           f"{pip if venv else '~/.venv/bin/pip'} install --no-index --find-links {shlex.quote(dst)} "
-                                           + " ".join(shlex.quote(w.name.split('-')[0]) for w in whls)], env=ssh_env())
+        venv = (remote_path(d) if d.get("project") else dev_home(d)) + "/.venv"
+        r = subprocess.run([*SSH_CMD, "-t", name, f"{{ [ -x {venv}/bin/pip ] || python3 -m venv {venv}; }} && "
+                                                  f"{venv}/bin/pip install --no-index --find-links {shlex.quote(dst)} "
+                                                  + " ".join(shlex.quote(w.name.split('-')[0]) for w in whls)], env=ssh_env())
+        if r.returncode: failed.append("wheels")
+    if failed: raise Fail(f"Copied to {name}:{dst}, but installing the {' and '.join(failed)} failed (see above).")
     say(good(f"✓ ferried {len(debs)} .deb and {len(whls)} wheels to {name}"))
     return OK
 
@@ -2967,6 +2982,7 @@ def cmd_gui(a):
 
 
 def cmd_cam(a):
+    if a.size and not re.fullmatch(r"\d+x\d+", a.size): raise Fail("--size looks like 1280x720", USAGE)
     reg = load_registry()
     name = resolve_name(a.name, reg)
     ensure_connected(name, devices(reg)[name])
@@ -3164,10 +3180,10 @@ def terminal_argv(title=None):
 def notify_with_actions(title, body, actions):
     """Show a notification; run the chosen action. Blocks until dismissed: call it from a thread."""
     if not actions: notify(title, body); return
-    args = ["notify-send", "-a", "Remote", "-i", "network-server-symbolic", "--wait"] + \
-           [f"--action={i}={label}" for i, label, _ in actions] + [title, body]
-    r = sh(*args, timeout=600)
-    chosen = r.stdout.strip()
+    helper = HOME / ".config/hypr/scripts/notify-action.py"      # notify-send --action fails with this libnotify
+    if not helper.exists(): notify(title, body); return
+    chosen = sh(str(helper), "-i", "network-server-symbolic", "-t", "30", title, body,
+                *[f"{i}={label}" for i, label, _ in actions], timeout=60).stdout.strip()
     for i, _, argv in actions:
         if i == chosen:
             subprocess.Popen(argv, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

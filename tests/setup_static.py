@@ -217,12 +217,11 @@ declared = {m for bar in bars for side in ("modules-left", "modules-center", "mo
 undefined = [m for m in declared if not m.startswith(("custom/", "group/")) is False and m not in bars[0]]
 check("every custom bar module is defined", not undefined, undefined)
 
-sw = json.loads((ROOT / "config/swaync/config.json").read_text())
-missing = []
-for b in sw["widget-config"]["buttons-grid"]["actions"]:
-    if not resolves(b["command"].replace("swaync-client -cp; sleep 0.3; ", "")):
-        missing.append(b.get("label", "")[4:] + ": " + b["command"][:60])
-check("every notification-centre button's command exists", not missing, missing)
+import importlib.util
+spec = importlib.util.spec_from_file_location("panel", ROOT / "config/desktop/panel.py"); panel = importlib.util.module_from_spec(spec); spec.loader.exec_module(panel)
+cc = [v[-1] for v in (*panel.CC_TILES.values(), *panel.CC_SHORTCUTS.values())] + [t[2] for t in panel.AI_TOOLS] + list(panel.CC_QUERIES.values())
+missing = [c for c in cc if (c[5:] not in panel.PAGES if c.startswith("page:") else not resolves(c))]
+check(f"every control center switch, shortcut and reading resolves ({len(cc)})", not missing, missing)
 
 run_src = (ROOT / "config/desktop/run.py").read_text()
 block = run_src[run_src.index("ACTIONS = ["):]
@@ -238,7 +237,7 @@ check(f"every actions-menu entry's command exists ({len(entries)})", not missing
 
 scripts = sorted((ROOT / "config/hypr/scripts").glob("*"))
 not_exec = [p.name for p in scripts if p.is_file() and p.suffix in (".sh", ".py") and not os.access(p, os.X_OK)
-            and re.search(re.escape(p.name), conf + modi + json.dumps(waybar) + json.dumps(sw))]
+            and re.search(re.escape(p.name), conf + modi + json.dumps(waybar) + " ".join(cc))]
 check("every referenced Hyprland script is executable", not not_exec, not_exec)
 
 # ─────────────────────────────────────────────────────────────────────────────

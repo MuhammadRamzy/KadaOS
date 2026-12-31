@@ -46,14 +46,7 @@ if ! command -v tailscale >/dev/null; then
     log "Tailscale vendor repo unavailable for $cn; skipped"
   fi
 fi
-# zram / swappiness (conservative, reversible: delete the file to undo)
-apt_try zram-tools
-if [ ! -e /etc/sysctl.d/99-swappiness.conf ]; then
-  echo 'vm.swappiness=20' | sudo tee /etc/sysctl.d/99-swappiness.conf >/dev/null
-  sudo sysctl --system >>"$LOG" 2>&1
-else
-  log "preserved existing /etc/sysctl.d/99-swappiness.conf"
-fi
+bash "$root/scripts/memory-tuning.sh" || log "memory tuning FAILED"
 sudo systemctl enable --now fstrim.timer >>"$LOG" 2>&1
 # ---- backup scripts
 mkdir -p "$HOME/Scripts" "$HOME/.config/restic"

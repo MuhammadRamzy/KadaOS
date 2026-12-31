@@ -36,6 +36,24 @@ class Diagnostics(unittest.TestCase):
                         'nvidia-smi', 'cat /etc/os-release', 'head -n 20 /proc/meminfo', 'git status --short']:
             with self.subTest(command=command): self.assertTrue(fai.diagnostic_argv(command))
 
+    def test_read_only_pipelines_run_and_anything_else_is_refused(self):
+        self.assertEqual(fai.run_readonly("echo b && echo a | head -1; which no-such-program 2>/dev/null || echo missing"), 'b\na\nmissing')
+        for c in ('hyprctl monitors --json 2>/dev/null | head -5', 'apt list --upgradable 2>&1 | grep -i security | wc -l',
+                  "ps -eo pid,comm | awk '{print $2}' | sort | uniq -c | sort -rn | head -3", 'which claude; claude --version', 'du -sh ~/* | sort -rh | head'):
+            with self.subTest(command=c): self.assertTrue(fai.readonly_plan(c))
+        with patch.object(fai.subprocess, 'run') as run:
+            for c in ('ls > /tmp/x', 'ls | tee /tmp/x', 'ls ~/.ssh', 'ls; rm -rf /tmp/zz', 'echo $(id)', 'echo `id`', 'cat ~/.zshrc', 'ls | xargs rm', 'ls | sort -o /tmp/x',
+                      'ls | grep -f /etc/passwd x', 'ls | grep x /etc/passwd', "ls | awk '{system(\"id\")}'", 'cd ~/.ssh && ls', 'cd /tmp && git status', 'ls | bash', 'ls & id',
+                      'exiftool -all= ~/a.jpg', 'ls | cut -f1 /etc/passwd', 'ls | head /etc/passwd', 'ls | uniq a b', 'tree -o /tmp/x', 'file -m /tmp/x a', 'ls |', "echo 'open", 'find ~ -delete', 'find ~ -name x -exec rm {} +', 'find ~ -fprintf /tmp/x y', 'find ~/.ssh -type f'):
+                with self.subTest(command=c): self.assertTrue(fai.run_readonly(c).startswith('REFUSED:'))
+            run.assert_not_called()
+
+    def test_partial_keeps_the_safe_parts_only(self):
+        out = fai.run_readonly('uname; rm -rf /tmp/zz; echo end', partial=True)
+        self.assertIn('Linux', out); self.assertIn('skipped `rm -rf /tmp/zz`', out); self.assertTrue(out.endswith('end'))
+        self.assertTrue(fai.run_readonly('rm -rf /tmp/zz; echo end', partial=True).startswith('REFUSED'))
+        self.assertTrue(fai.run_readonly('find ~ -maxdepth 1 -name "no-such*" 2>/dev/null', partial=True).startswith('(no output'))
+
     def test_symlink_cannot_escape_diagnostic_docs(self):
         with tempfile.TemporaryDirectory() as d, patch.object(fai, 'HOME', Path(d)):
             docs = Path(d) / 'KadaOS/docs'; docs.mkdir(parents=True)
@@ -384,6 +402,29 @@ class SpeechCleanup(unittest.TestCase):
             calls = launch.call_args_list
             self.assertEqual(calls[0].args[0][:2], ['cat', '--'])
             self.assertEqual(len(calls), 1)  # direct test runs must not schedule a real service stop
+
+    def test_lost_phrase_is_retried_then_reported(self):
+        spec = importlib.util.spec_from_file_location('dictate', Path(__file__).resolve().parents[1] / 'config/ai/dictate-live.py')
+        dictate = importlib.util.module_from_spec(spec); spec.loader.exec_module(dictate)
+        import numpy as np
+        quiet = np.zeros(16000, np.int16)
+        tone = (8000 * np.sin(2 * np.pi * 1000 * np.arange(16000) / 16000)).astype(np.int16)
+        pcm = np.concatenate([quiet, tone, quiet]).tobytes()
+        for answers, reported in (([OSError(), 'hello'], False), ([OSError()] * 3, True)):
+            said, answers = [], iter(answers)
+            def transcribe(*_):
+                r = next(answers)
+                if isinstance(r, Exception): raise r
+                return r
+            with self.subTest(reported=reported), tempfile.TemporaryDirectory() as d, \
+                 patch.object(dictate, 'PIDF', Path(d) / 'pid'), patch.object(dictate.signal, 'signal'), \
+                 patch.object(dictate, 'PARTIAL_EVERY', 1e12), patch.object(dictate.subprocess, 'run'), \
+                 patch.object(dictate, 'active_window', return_value=None), patch.object(dictate.time, 'sleep'), \
+                 patch.object(dictate, 'notify', side_effect=lambda b, *a, **k: said.append(b)), \
+                 patch.object(dictate.subprocess, 'Popen', return_value=SimpleNamespace(stdout=io.BytesIO(pcm), terminate=lambda: None)), \
+                 patch.object(dictate, 'transcribe', side_effect=transcribe):
+                dictate.main()
+            self.assertEqual(any("isn't answering" in x for x in said), reported, said)
 
     def test_late_phrase_never_types_into_another_window(self):
         spec = importlib.util.spec_from_file_location('dictate', Path(__file__).resolve().parents[1] / 'config/ai/dictate-live.py')

@@ -20,10 +20,10 @@ if ! command -v docker >/dev/null 2>&1; then
   log "Docker command still missing; trying Ubuntu packages"
   apt_try docker.io docker-compose-v2
 fi
+apt_try podman
 if command -v docker >/dev/null; then
-  if ! id -nG "$USER" | tr ' ' '\n' | grep -qx docker; then
-    sudo usermod -aG docker "$USER" && log "added to docker group (re-login needed)"
-  fi
+  # Not added to the docker group: it equals passwordless root (security-check flags it). Use sudo docker, or podman.
+  log "Docker ready (sudo docker …; rootless: podman)"
 else
   log "Docker command missing after package installation"
 fi

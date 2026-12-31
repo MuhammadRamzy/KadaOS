@@ -11,7 +11,7 @@ import glob, json, os, subprocess, sys, time
 from pathlib import Path
 
 EMPTY = {"text": "", "class": "none", "tooltip": ""}
-CPU_HI, MEM_HI, TEMP_HI, DISK_HI = 85, 90, 88, 92   # percent / °C at which an item appears
+CPU_HI, MEM_HI, TEMP_HI, DISK_HI, STALL_HI = 85, 90, 88, 92, 10   # percent / °C at which an item appears
 
 
 def out(d): print(json.dumps(d, ensure_ascii=False)); sys.stdout.flush()
@@ -41,9 +41,15 @@ def _gpu_alert():
                 return []
         except OSError:
             pass
+    # asking keeps it awake too: at most once a minute
+    asked = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "bar-gpu-temp"
+    try:
+        if time.time() - asked.stat().st_mtime < 60: t = int(asked.read_text()); return [("\U000F08AE", f"{t}°", f"GPU hot: {t} °C")] if t >= TEMP_HI else []
+    except (OSError, ValueError): pass
     try:
         t = int(subprocess.run(["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
                                capture_output=True, text=True, timeout=2).stdout.split()[0])
+        asked.write_text(str(t))
     except Exception:
         return []   # no NVIDIA GPU, driver asleep, or nvidia-smi missing
     return [("\U000F08AE", f"{t}°", f"GPU hot: {t} °C")] if t >= TEMP_HI else []
@@ -59,20 +65,40 @@ def _failed_services():
              "\n(see: systemctl --user --failed)")] if units else []
 
 
+def memory_stall(path):
+    """% of the last minute that programs waited for memory. Not swap use: compressed swap in RAM is meant to be used."""
+    try: return float(path.read_text().split("avg60=")[1].split()[0])
+    except (OSError, ValueError, IndexError): return 0.0
+
+
+def _temp(f):
+    try: return int(open(f).read()) / 1000
+    except (OSError, ValueError): return 0
+
+
+def cpu_since_last():
+    """% busy since the previous call (the bar asks every 15 s): no waiting, and one short burst doesn't count as busy."""
+    keep = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "bar-cpu"
+    v = list(map(int, open("/proc/stat").readline().split()[1:9])); now = (sum(v), v[3] + v[4])
+    try: old = tuple(map(int, keep.read_text().split()))
+    except (OSError, ValueError): old = now
+    keep.write_text(f"{now[0]} {now[1]}")
+    total = now[0] - old[0]
+    return 100 * (1 - (now[1] - old[1]) / total) if total > 0 and len(old) == 2 else 0
+
+
 def system():
-    import psutil
-    cpu = psutil.cpu_percent(interval=0.4)
-    mem = psutil.virtual_memory().percent
-    temps = [t.current for ts in psutil.sensors_temperatures().values() for t in ts if t.current]
-    temp = max(temps, default=0)
-    disk = psutil.disk_usage(str(Path.home())).percent
+    cpu = cpu_since_last(); mi = dict(l.split(":") for l in Path("/proc/meminfo").read_text().splitlines())
+    mem = 100 - 100 * int(mi["MemAvailable"].split()[0]) / int(mi["MemTotal"].split()[0])
+    temp = max(filter(None, map(_temp, glob.glob("/sys/class/hwmon/hwmon*/temp*_input"))), default=0)
+    d = os.statvfs(Path.home()); disk = 100 * (d.f_blocks - d.f_bfree) / (d.f_blocks - d.f_bfree + d.f_bavail)
     alerts = []
     if cpu >= CPU_HI: alerts.append(("\U000F0EE0", f"{cpu:.0f}%", f"CPU busy: {cpu:.0f}%"))
     if mem >= MEM_HI: alerts.append(("\U000F035B", f"{mem:.0f}%", f"Memory almost full: {mem:.0f}%"))
     if temp >= TEMP_HI: alerts.append(("\U000F050F", f"{temp:.0f}°", f"Running hot: {temp:.0f} °C"))
     if disk >= DISK_HI: alerts.append(("\U000F02CA", f"{disk:.0f}%", f"Disk almost full: {disk:.0f}% used"))
-    swap = psutil.swap_memory()
-    if swap.total and swap.percent >= 50: alerts.append(("\U000F04B2", f"{swap.percent:.0f}%", f"Swapping heavily ({swap.percent:.0f}% swap used): things will feel slow"))
+    stall = memory_stall(Path("/proc/pressure/memory"))
+    if stall >= STALL_HI: alerts.append(("\U000F04B2", f"{stall:.0f}%", f"Short of memory: programs spent {stall:.0f}% of the last minute waiting for it. Close something big"))
     alerts += _battery_alert() + _gpu_alert() + _failed_services()
     if not alerts:
         return EMPTY
@@ -199,7 +225,18 @@ def next_event():
 
 AGENT_STATE = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "myos-agents.json"   # written by agent-notify
 AGENT_NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity", "gemini": "Gemini"}
+DONE_FOR = 900       # seconds "finished" stays in the bar; a run without a window (one agent calling another) never shows
 REMIND_AFTER = 300   # seconds an agent may wait on you before one reminder
+
+
+def expire(agents, open_windows, now):
+    """Mark what no longer deserves the bar as seen. True if anything changed."""
+    ch = False
+    for e in agents.values():
+        s, age, window = e.get("state"), now - e.get("since", now), e.get("address") in open_windows or e.get("target")
+        if s == "done" and (not window or age > DONE_FOR) or s == "needs" and not window and age > 3600:
+            e["state"] = "seen"; ch = True
+    return ch
 
 
 def attention_items(urgent, clients, agents):
@@ -228,7 +265,7 @@ def attention_text(urgent, clients, agents=None):
         return EMPTY
     icon = {"needs": "\U000F0026", "urgent": "\U000F0028", "done": "\U000F012C"}
     kind, label, ws, _, _ = items[0]
-    text = f"{icon[kind]}  {label} · {ws}" if len(items) == 1 else f"{icon[kind]}  {label} · {ws}  +{len(items) - 1}"
+    text = f"{icon[kind]}  {label}" + (f" · {ws}" if ws != "?" else "") + (f"  +{len(items) - 1}" if len(items) > 1 else "")
     tip = "\n".join(f"{icon[k]}  {l} · workspace {w}" + (f"\n      {d}" if d else "") for k, l, w, _, d in items)
     return {"text": text, "class": kind, "tooltip": tip + "\nClick: go to the first one"}
 
@@ -255,7 +292,7 @@ def goto():
     for kind, _, _, addr, _ in attention_items([], clients, agents):
         if addr and any(c["address"] == addr for c in clients):
             subprocess.run(["hyprctl", "dispatch", "focuswindow", f"address:{addr}"]); return
-    subprocess.run(["hyprctl", "dispatch", "focusurgentorlast"])
+    subprocess.Popen([str(Path.home() / ".local/bin/myos-panel"), "inbox"], start_new_session=True)   # no window to jump to: show the list
 
 
 def attention():
@@ -284,7 +321,7 @@ def attention():
         now = time.time()
 
         def update(d):
-            ch = False
+            ch = expire(d, {c["address"] for c in windows}, now)
             for k, e in list(d.items()):
                 if changed_addr and e.get("address") == changed_addr[1]:
                     if changed_addr[0] == "closewindow":
@@ -303,9 +340,9 @@ def attention():
         try: m = AGENT_STATE.stat().st_mtime
         except OSError: m = 0
         if changed_addr or m != mtime or now - (last or (0, 0))[1] > 30:
-            mtime = m
+            mtime = m; windows = clients()
             agents = _agents_rw(update)
-            o = attention_text(urgent, clients(), agents)
+            o = attention_text(urgent, windows, agents)
             if not last or o != last[0]:
                 out(o)
             last = (o, now)
@@ -333,7 +370,11 @@ if __name__ == "__main__":
         assert t["class"] == "needs" and t["text"].endswith("Codex needs you · lab · 2  +2"), t
         assert [k for k, *_ in attention_items(["0xa"], c, ag)] == ["needs", "urgent", "done"]
         assert attention_text([], c, {"s3": ag["s3"]}) == EMPTY
+        e = {"a": {"state": "done", "address": "0xc", "since": 0}, "b": {"state": "done", "since": 0}, "c": {"state": "needs", "address": "0xc", "since": 0}}
+        assert expire(e, {"0xc"}, 60) and [x["state"] for x in e.values()] == ["done", "seen", "needs"]      # no window: gone
+        assert expire(e, {"0xc"}, 1000) and [x["state"] for x in e.values()] == ["seen", "seen", "needs"]    # finished long ago
         assert attention_text([], c, {"s1": ag["s1"]})["text"].endswith("Claude finished · KadaOS · 3")
+        assert memory_stall(Path("/nonexistent")) == 0.0 and memory_stall(Path("/proc/pressure/memory")) >= 0
         print("ok"); sys.exit(0)
     if cmd == "attention":
         attention(); sys.exit(0)

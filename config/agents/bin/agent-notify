@@ -111,6 +111,7 @@ def main():
         win = window_for(e, agent, proj, tmux_session)
         if win: e.update(address=win["address"], ws=win["workspace"]["name"])
         looking = bool(win) and active.get("address") == win["address"]
+        if not needs and not win and not target: looking = True   # run by another agent or a script: nobody to call back
         e.update(agent=agent, proj=proj, cwd=cwd, target=target, since=now, reminded=False,
                  state="seen" if looking else ("needs" if needs else "done"),
                  summary=one_line(raw) if raw else ("Waiting for your input" if needs else "Finished its turn"))

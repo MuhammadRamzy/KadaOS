@@ -1,337 +1,69 @@
 [
-  {
-    "name": "nmap",
-    "category": "recon",
-    "gui": false
-  },
-  {
-    "name": "arp-scan",
-    "category": "recon",
-    "gui": false
-  },
-  {
-    "name": "masscan",
-    "category": "recon",
-    "gui": false
-  },
-  {
-    "name": "dnsrecon",
-    "category": "recon",
-    "gui": false
-  },
-  {
-    "name": "nbtscan",
-    "category": "recon",
-    "gui": false
-  },
-  {
-    "name": "enum4linux-ng",
-    "category": "recon",
-    "gui": false
-  },
-  {
-    "name": "nxc",
-    "category": "recon",
-    "gui": false
-  },
-  {
-    "name": "smbclient",
-    "category": "recon",
-    "gui": false
-  },
-  {
-    "name": "ldapsearch",
-    "category": "recon",
-    "gui": false
-  },
-  {
-    "name": "whatweb",
-    "category": "web",
-    "gui": false
-  },
-  {
-    "name": "wpscan",
-    "category": "web",
-    "gui": false
-  },
-  {
-    "name": "ffuf",
-    "category": "web",
-    "gui": false
-  },
-  {
-    "name": "gobuster",
-    "category": "web",
-    "gui": false
-  },
-  {
-    "name": "feroxbuster",
-    "category": "web",
-    "gui": false
-  },
-  {
-    "name": "nikto",
-    "category": "web",
-    "gui": false
-  },
-  {
-    "name": "sqlmap",
-    "category": "web",
-    "gui": false
-  },
-  {
-    "name": "airmon-ng",
-    "category": "wireless",
-    "gui": false
-  },
-  {
-    "name": "airodump-ng",
-    "category": "wireless",
-    "gui": false
-  },
-  {
-    "name": "bettercap",
-    "category": "wireless",
-    "gui": false
-  },
-  {
-    "name": "reaver",
-    "category": "wireless",
-    "gui": false
-  },
-  {
-    "name": "wifite",
-    "category": "wireless",
-    "gui": false
-  },
-  {
-    "name": "bully",
-    "category": "wireless",
-    "gui": false
-  },
-  {
-    "name": "hcxdumptool",
-    "category": "wireless",
-    "gui": false
-  },
-  {
-    "name": "hcxpcapngtool",
-    "category": "wireless",
-    "gui": false
-  },
-  {
-    "name": "iw",
-    "category": "wireless",
-    "gui": false
-  },
-  {
-    "name": "ghidra",
-    "category": "re",
-    "gui": true
-  },
-  {
-    "name": "cutter",
-    "category": "re",
-    "gui": true
-  },
-  {
-    "name": "jadx",
-    "category": "re",
-    "gui": false
-  },
-  {
-    "name": "frida",
-    "category": "re",
-    "gui": false
-  },
-  {
-    "name": "objection",
-    "category": "re",
-    "gui": false
-  },
-  {
-    "name": "ropper",
-    "category": "re",
-    "gui": false
-  },
-  {
-    "name": "radare2",
-    "category": "re",
-    "gui": false
-  },
-  {
-    "name": "gdb",
-    "category": "re",
-    "gui": false
-  },
-  {
-    "name": "ltrace",
-    "category": "re",
-    "gui": false
-  },
-  {
-    "name": "strace",
-    "category": "re",
-    "gui": false
-  },
-  {
-    "name": "apktool",
-    "category": "re",
-    "gui": false
-  },
-  {
-    "name": "adb",
-    "category": "re",
-    "gui": false
-  },
-  {
-    "name": "scrcpy",
-    "category": "re",
-    "gui": false
-  },
-  {
-    "name": "yara",
-    "category": "forensics",
-    "gui": false
-  },
-  {
-    "name": "binwalk",
-    "category": "forensics",
-    "gui": false
-  },
-  {
-    "name": "unblob",
-    "category": "forensics",
-    "gui": false
-  },
-  {
-    "name": "foremost",
-    "category": "forensics",
-    "gui": false
-  },
-  {
-    "name": "scalpel",
-    "category": "forensics",
-    "gui": false
-  },
-  {
-    "name": "steghide",
-    "category": "forensics",
-    "gui": false
-  },
-  {
-    "name": "zsteg",
-    "category": "forensics",
-    "gui": false
-  },
-  {
-    "name": "stegseek",
-    "category": "forensics",
-    "gui": false
-  },
-  {
-    "name": "vol",
-    "category": "forensics",
-    "gui": false
-  },
-  {
-    "name": "exiftool",
-    "category": "forensics",
-    "gui": false
-  },
-  {
-    "name": "mmls",
-    "category": "forensics",
-    "gui": false
-  },
-  {
-    "name": "trivy",
-    "category": "cloud",
-    "gui": false
-  },
-  {
-    "name": "syft",
-    "category": "cloud",
-    "gui": false
-  },
-  {
-    "name": "grype",
-    "category": "cloud",
-    "gui": false
-  },
-  {
-    "name": "semgrep",
-    "category": "cloud",
-    "gui": false
-  },
-  {
-    "name": "msfconsole",
-    "category": "frameworks",
-    "gui": false
-  },
-  {
-    "name": "zaproxy",
-    "category": "frameworks",
-    "gui": true
-  },
-  {
-    "name": "hashcat",
-    "category": "frameworks",
-    "gui": false
-  },
-  {
-    "name": "john",
-    "category": "frameworks",
-    "gui": false
-  },
-  {
-    "name": "hydra",
-    "category": "frameworks",
-    "gui": false
-  },
-  {
-    "name": "wireshark",
-    "category": "network",
-    "gui": true
-  },
-  {
-    "name": "tshark",
-    "category": "network",
-    "gui": false
-  },
-  {
-    "name": "tcpdump",
-    "category": "network",
-    "gui": false
-  },
-  {
-    "name": "dig",
-    "category": "network",
-    "gui": false
-  },
-  {
-    "name": "mtr",
-    "category": "network",
-    "gui": false
-  },
-  {
-    "name": "socat",
-    "category": "network",
-    "gui": false
-  },
-  {
-    "name": "iperf3",
-    "category": "network",
-    "gui": false
-  },
-  {
-    "name": "http",
-    "category": "network",
-    "gui": false
-  },
-  {
-    "name": "nc",
-    "category": "network",
-    "gui": false
-  }
+  {"name": "nmap", "category": "recon", "gui": false, "description": "Inventory accessible ports and services", "actions": ["nmap-quick", "nmap-services", "nmap-full", "lan-discover", "smb-protocols", "nmap-vuln"]},
+  {"name": "arp-scan", "category": "recon", "gui": false, "description": "Review interface and saved layer-2 neighbor evidence", "actions": ["interface-list", "neighbor-cache", "arp-scan-evidence"]},
+  {"name": "masscan", "category": "recon", "gui": false, "description": "Review a single-address configuration preview", "actions": ["masscan-preview"]},
+  {"name": "dnsrecon", "category": "recon", "gui": false, "description": "Inspect exact DNS records using the scoped resolver", "actions": ["dns-a", "dns-mx", "dns-txt", "dnsrecon-evidence"]},
+  {"name": "nbtscan", "category": "recon", "gui": false, "description": "Read NetBIOS names for one scoped IPv4 host", "actions": ["netbios-name"]},
+  {"name": "enum4linux-ng", "category": "recon", "gui": false, "description": "Review SMB inventory and share evidence", "actions": ["smb-shares", "smb-protocols", "enum4linux-ng-evidence"]},
+  {"name": "nxc", "category": "recon", "gui": false, "description": "Check client provenance and review exported evidence", "actions": ["nxc-version", "nxc-evidence"]},
+  {"name": "smbclient", "category": "recon", "gui": false, "description": "List SMB shares with an anonymous session", "actions": ["smb-shares"]},
+  {"name": "ldapsearch", "category": "recon", "gui": false, "description": "Read an LDAP server’s Root DSE metadata", "actions": ["ldap-rootdse"]},
+  {"name": "whatweb", "category": "web", "gui": false, "description": "Review a saved technology fingerprint", "actions": ["whatweb-evidence", "web-headers", "web-fingerprint"]},
+  {"name": "wpscan", "category": "web", "gui": false, "description": "Review WordPress inventory or check a known metadata route", "actions": ["wpscan-version", "wpscan-evidence", "wp-readme-header"]},
+  {"name": "ffuf", "category": "web", "gui": false, "description": "Read a saved HTTP results file", "actions": ["ffuf-evidence"]},
+  {"name": "gobuster", "category": "web", "gui": false, "description": "Review saved directory inventory", "actions": ["gobuster-evidence", "web-dirs"]},
+  {"name": "feroxbuster", "category": "web", "gui": false, "description": "Format or read an existing crawl report", "actions": ["feroxbuster-version", "feroxbuster-evidence", "feroxbuster-text-evidence"]},
+  {"name": "nikto", "category": "web", "gui": false, "description": "Read saved web configuration findings", "actions": ["nikto-version", "nikto-evidence", "web-nikto"]},
+  {"name": "sqlmap", "category": "web", "gui": false, "description": "Review sanitized test logs and saved findings", "actions": ["sqlmap-version", "sqlmap-evidence"]},
+  {"name": "airmon-ng", "category": "wireless", "gui": false, "description": "Check wireless adapter readiness and local interface types", "actions": ["wifi-kit", "iw-list"]},
+  {"name": "airodump-ng", "category": "wireless", "gui": false, "description": "Review an existing 802.11 capture without a radio", "actions": ["capture-protocols", "wireshark-read", "wifi-kit"]},
+  {"name": "bettercap", "category": "wireless", "gui": false, "description": "Record client provenance and review saved packets", "actions": ["bettercap-version", "wireshark-read", "wifi-kit"]},
+  {"name": "reaver", "category": "wireless", "gui": false, "description": "Review the owner-managed access point’s WPS settings", "actions": ["wifi-kit", "reaver-package", "wps-checklist", "wps-configuration-evidence"]},
+  {"name": "wifite", "category": "wireless", "gui": false, "description": "Check wireless adapter readiness and package provenance", "actions": ["wifi-kit", "wifite-package"]},
+  {"name": "bully", "category": "wireless", "gui": false, "description": "Read existing access-point WPS configuration evidence", "actions": ["wifi-kit", "bully-package", "wps-checklist", "wps-configuration-evidence"]},
+  {"name": "hcxdumptool", "category": "wireless", "gui": false, "description": "Check available wireless interfaces and drivers", "actions": ["wifi-kit", "iw-list"]},
+  {"name": "hcxpcapngtool", "category": "wireless", "gui": false, "description": "Summarize a saved wireless capture", "actions": ["hcx-summary"]},
+  {"name": "iw", "category": "wireless", "gui": false, "description": "Show local wireless interfaces and device details", "actions": ["iw-list", "iw-info", "wifi-kit"]},
+  {"name": "ghidra", "category": "re", "gui": true, "description": "Open the decompiler for an engagement artifact", "actions": ["ghidra-open"]},
+  {"name": "cutter", "category": "re", "gui": true, "description": "Inspect a binary and open the Cutter GUI", "actions": ["cutter-open", "binary-hardening"]},
+  {"name": "jadx", "category": "re", "gui": false, "description": "Decompile Android APK and DEX files", "actions": ["jadx-open", "jadx-export"]},
+  {"name": "frida", "category": "re", "gui": false, "description": "Record client provenance and review compatibility notes", "actions": ["frida-version", "frida-evidence"]},
+  {"name": "objection", "category": "re", "gui": false, "description": "Check the client and read a saved mobile test note", "actions": ["objection-version", "objection-evidence"]},
+  {"name": "ropper", "category": "re", "gui": false, "description": "Read executable headers", "actions": ["ropper-headers"]},
+  {"name": "radare2", "category": "re", "gui": false, "description": "Inspect binary format and section metadata", "actions": ["radare2-headers"]},
+  {"name": "gdb", "category": "re", "gui": false, "description": "Inspect native binary and section metadata with GDB", "actions": ["gdb-info"]},
+  {"name": "ltrace", "category": "re", "gui": false, "description": "Review a saved library call trace", "actions": ["ltrace-evidence"]},
+  {"name": "strace", "category": "re", "gui": false, "description": "Review a saved system call trace", "actions": ["strace-evidence"]},
+  {"name": "apktool", "category": "re", "gui": false, "description": "Decode Android resources, manifest and Smali", "actions": ["apktool-decode"]},
+  {"name": "adb", "category": "re", "gui": false, "description": "Read Android client provenance and saved device inventory", "actions": ["adb-version", "adb-evidence"]},
+  {"name": "scrcpy", "category": "re", "gui": false, "description": "Review saved Android screen evidence", "actions": ["scrcpy-version", "mobile-image"]},
+  {"name": "yara", "category": "forensics", "gui": false, "description": "Match reviewed local rules against a file", "actions": ["yara-match"]},
+  {"name": "binwalk", "category": "forensics", "gui": false, "description": "Identify embedded signatures without extracting", "actions": ["binwalk-signatures"]},
+  {"name": "unblob", "category": "forensics", "gui": false, "description": "Identify chunks and record a JSON report", "actions": ["unblob-identify"]},
+  {"name": "foremost", "category": "forensics", "gui": false, "description": "Audit disk image signatures without recovery", "actions": ["foremost-audit"]},
+  {"name": "scalpel", "category": "forensics", "gui": false, "description": "Preview carving with a reviewed local configuration", "actions": ["scalpel-preview"]},
+  {"name": "steghide", "category": "forensics", "gui": false, "description": "Inspect supported carriers without requesting embedded data", "actions": ["steghide-info"]},
+  {"name": "zsteg", "category": "forensics", "gui": false, "description": "Inspect PNG and BMP pattern evidence", "actions": ["zsteg-image"]},
+  {"name": "stegseek", "category": "forensics", "gui": false, "description": "Record package provenance and inspect a known carrier", "actions": ["stegseek-package", "steghide-info"]},
+  {"name": "vol", "category": "forensics", "gui": false, "description": "Inspect memory image metadata using offline symbols", "actions": ["vol-windows", "vol-linux", "vol-mac"]},
+  {"name": "exiftool", "category": "forensics", "gui": false, "description": "Read grouped file metadata, including duplicate tags", "actions": ["metadata-tags"]},
+  {"name": "mmls", "category": "forensics", "gui": false, "description": "List partition offsets from a disk image", "actions": ["mmls-partitions"]},
+  {"name": "trivy", "category": "cloud", "gui": false, "description": "Check a local checkout against cached vulnerability data", "actions": ["trivy-fs"]},
+  {"name": "syft", "category": "cloud", "gui": false, "description": "Generate a CycloneDX SBOM for a local checkout", "actions": ["syft-sbom"]},
+  {"name": "grype", "category": "cloud", "gui": false, "description": "Match a saved SBOM against the cached vulnerability database", "actions": ["grype-sbom"]},
+  {"name": "semgrep", "category": "cloud", "gui": false, "description": "Apply reviewed local static-analysis rules to a checkout", "actions": ["semgrep-local"]},
+  {"name": "msfconsole", "category": "frameworks", "gui": false, "description": "Check local Metasploit database service status", "actions": ["msfdb-status"]},
+  {"name": "zaproxy", "category": "frameworks", "gui": true, "description": "Review exported proxy findings and Safe-mode sessions", "actions": ["zap-session", "zaproxy-evidence"]},
+  {"name": "hashcat", "category": "frameworks", "gui": false, "description": "Detect available compute backends", "actions": ["hashcat-backends"]},
+  {"name": "john", "category": "frameworks", "gui": false, "description": "Record package provenance and read password-policy evidence", "actions": ["john-package", "john-evidence"]},
+  {"name": "hydra", "category": "frameworks", "gui": false, "description": "Record package provenance and read sanitized lockout logs", "actions": ["hydra-package", "hydra-evidence"]},
+  {"name": "wireshark", "category": "network", "gui": true, "description": "Inspect packet captures in the Wireshark GUI", "actions": ["wireshark-read", "capture-derived", "wireshark-empty"]},
+  {"name": "tshark", "category": "network", "gui": false, "description": "Summarize protocols in a capture", "actions": ["capture-protocols", "capture-metadata"]},
+  {"name": "tcpdump", "category": "network", "gui": false, "description": "Read a capture with names and ports left numeric", "actions": ["tcpdump-read", "interface-list"]},
+  {"name": "dig", "category": "network", "gui": false, "description": "Query exact DNS records from a scoped lab resolver", "actions": ["dns-a", "dns-mx", "dns-txt"]},
+  {"name": "mtr", "category": "network", "gui": false, "description": "Review saved route reports and local interface state", "actions": ["mtr-evidence", "interface-list"]},
+  {"name": "socat", "category": "network", "gui": false, "description": "Replay a local text fixture into the session log", "actions": ["socat-replay"]},
+  {"name": "iperf3", "category": "network", "gui": false, "description": "Measure throughput to one cooperating server", "actions": ["iperf-client"]},
+  {"name": "http", "category": "network", "gui": false, "description": "Review HTTP response headers or one known route", "actions": ["web-headers", "web-known-route"]},
+  {"name": "nc", "category": "network", "gui": false, "description": "Check whether one host accepts TCP connections on port 443", "actions": ["tcp-443"]}
 ]

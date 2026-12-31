@@ -88,23 +88,23 @@ wb = {
     # the rarely-needed tools sit in a drawer that opens when you hover the chevron.
     "modules-left": ["custom/launcher", "hyprland/workspaces", "hyprland/window"],
     "modules-center": ["group/live"],
-    "modules-right": ["custom/system", "custom/lockkeys", "custom/privacy", "group/more", "custom/ai",
-                      "network", "bluetooth", "custom/phone", "pulseaudio", "battery", "custom/inbox", "custom/notifications", "custom/clock"],
+    "modules-right": ["custom/system", "custom/lockkeys", "custom/privacy", "custom/awake", "group/more", "custom/ai",
+                      "network", "bluetooth", "custom/phone", "pulseaudio", "battery", "custom/inbox", "custom/notifications", "custom/control", "custom/clock"],
     "group/live": {"orientation": "inherit", "modules": ["custom/recording", "custom/attention", "custom/dictate", "custom/next", "mpris", "custom/agents"]},
     "custom/recording": {"exec": S + "record.sh bar", "return-type": "json", "on-click": S + "record.sh stop"},
     "custom/attention": {"exec": S + "bar-status.py attention", "return-type": "json", "restart-interval": 5,
                          "on-click": S + "bar-status.py goto"},
     "group/more": {"orientation": "inherit", "drawer": {"transition-duration": 220, "children-class": "more-child",
                                                          "transition-left-to-right": False},
-                   "modules": ["custom/more", "tray", "idle_inhibitor", "custom/power-profile", "cpu", "memory", "temperature"]},
+                   "modules": ["custom/more", "tray", "custom/power-profile", "cpu", "memory", "temperature"]},
     "custom/inbox": {"exec": "~/.local/share/local-ai/secretary.py bar", "return-type": "json", "interval": 30, "signal": 13,
                      "on-click": "~/.local/bin/myos-panel inbox"},
     # phone: hidden until paired; dim when away; shows the phone's battery only when it's low (phone _bar, KDE Connect only)
     "custom/phone": {"exec": "~/.local/bin/phone _bar", "return-type": "json", "interval": 30, "signal": 14,
                      "on-click": "~/.local/bin/myos-panel phone"},
-    "custom/more": {"format": I["chevron"], "tooltip-format": "More: tray, keep awake, power mode, CPU, memory"},
-    "custom/system": {"exec": S + "bar-status.py system", "return-type": "json", "interval": 10, "on-click": QT + " btop"},
-    "custom/privacy": {"exec": S + "bar-status.py privacy", "return-type": "json", "interval": 5},
+    "custom/more": {"format": I["chevron"], "tooltip-format": "More: tray, power mode, CPU, memory"},
+    "custom/system": {"exec": S + "bar-status.py system", "return-type": "json", "interval": 15, "on-click": "~/.local/bin/myos-panel system"},
+    "custom/privacy": {"exec": S + "bar-status.py privacy", "return-type": "json", "interval": 20, "signal": 19, "on-click": "~/.local/bin/myos-panel sound"},
     "custom/next": {"exec": S + "bar-status.py next", "return-type": "json", "interval": 60,
                     "on-click": "~/.local/bin/myos-panel calendar"},
     "custom/launcher": {"format": "\u2009", "tooltip-format": "Apps  (Super+Space)\nRight-click: Settings  (Super+I)",
@@ -124,28 +124,28 @@ wb = {
     "custom/agents": {"exec": "~/.local/bin/agent-status", "return-type": "json", "interval": 4, "signal": 12,
                       "on-click": "~/.local/bin/agent-menu"},
     "custom/ai": {"exec": "~/.local/bin/ai-status", "return-type": "json", "interval": 15, "signal": 11,
-                  "on-click": "~/.local/bin/ai-menu --ask", "on-click-right": "~/.local/bin/ai-status unload"},
+                  "on-click": "~/.local/bin/myos-panel assistant", "on-click-right": "~/.local/bin/ai-status unload"},
     "custom/help": {"format": I["help"], "tooltip-format": "Shortcuts  (Super+/)\nRight-click: beginner guide",
                     "on-click": S + "keyhelp.sh", "on-click-right": QT + " sh -c 'glow -p ~/KadaOS/docs/HYPRLAND_GUIDE.md'"},
     "custom/screenshot": {"format": I["camera"], "tooltip-format": "Screenshot menu  (Print)\nRight-click: area  (Super+Shift+S)",
                           "on-click": S + "screenshot.sh menu", "on-click-right": S + "screenshot.sh area"},
     "custom/clipboard": {"format": I["clip"], "tooltip-format": "Clipboard history  (Super+V)\nRight-click: wipe history",
                          "on-click": "~/.local/bin/myos-panel clipboard", "on-click-right": S + "clipboard.sh wipe"},
-    "idle_inhibitor": {"format": "{icon}", "format-icons": {"activated": I["coffee"], "deactivated": I["coffee_off"]},
-                       "tooltip-format-activated": "Keep awake: ON", "tooltip-format-deactivated": "Keep awake: off (auto-lock active)"},
-    "custom/nightlight": {"exec": S + "nightlight.sh status", "return-type": "json", "interval": 5, "on-click": S + "nightlight.sh"},
-    "custom/tablet": {"exec": S + "tablet-control.py json", "return-type": "json", "interval": 5, "on-click": S + "tablet-control.py toggle",
+    "custom/awake": {"exec": "~/.config/hypr/scripts/keep-awake.sh json", "return-type": "json", "interval": 30, "signal": 16,
+                     "on-click": "~/.config/hypr/scripts/keep-awake.sh toggle"},
+    "custom/nightlight": {"exec": S + "nightlight.sh status", "return-type": "json", "interval": 60, "signal": 17, "on-click": S + "nightlight.sh"},
+    "custom/tablet": {"exec": S + "tablet-control.py json", "return-type": "json", "interval": 60, "signal": 18, "on-click": S + "tablet-control.py toggle",
                       "on-click-right": S + "tablet-display.sh toggle"},
     "custom/power-profile": {"exec": S + "power-profile.sh", "return-type": "json", "interval": 60, "signal": 9, "on-click": S + "power-profile.sh cycle"},
     "group/hw": {"orientation": "inherit", "modules": ["cpu", "memory", "temperature"]},
-    "cpu": {"format": I["cpu"] + " {usage}%", "interval": 3, "tooltip-format": "CPU {usage}% · click for system monitor", "on-click": QT + " btop"},
-    "memory": {"format": I["mem"] + " {percentage}%", "tooltip-format": "{used:0.1f} / {total:0.1f} GiB", "on-click": QT + " btop"},
-    "temperature": {"format": I["temp"] + " {temperatureC}°", "critical-threshold": 90, "interval": 5, "tooltip": False},
+    "cpu": {"format": I["cpu"] + " {usage}%", "interval": 3, "tooltip-format": "CPU {usage}%\nClick: what is using the laptop", "on-click": "~/.local/bin/myos-panel system"},
+    "memory": {"format": I["mem"] + " {percentage}%", "tooltip-format": "{used:0.1f} / {total:0.1f} GiB\nClick: what is using the laptop", "on-click": "~/.local/bin/myos-panel system"},
+    "temperature": {"format": I["temp"] + " {temperatureC}°", "critical-threshold": 90, "interval": 5, "tooltip": False, "on-click": "~/.local/bin/myos-panel system"},
     "backlight": {"format": "{icon} {percent}%", "format-icons": [I["b1"], I["b2"], I["b3"]], "tooltip-format": "Brightness — scroll to change",
                   "on-scroll-up": S + "osd.sh bright-up", "on-scroll-down": S + "osd.sh bright-down"},
-    "pulseaudio": {"format": "{icon}", "format-muted": I["mute"], "tooltip-format": "{desc}  ·  {volume}%\nClick: sound settings · Right-click: mute · Scroll: volume",
+    "pulseaudio": {"format": "{icon}", "format-muted": I["mute"], "tooltip-format": "{desc}  ·  {volume}%\nClick: devices and apps · Right-click: mute · Scroll: volume",
                    "format-icons": {"default": [I["vol1"], I["vol2"], I["vol3"]], "headphone": I["headph"]},
-                   "on-click": S + "settings.sh sound", "on-click-right": S + "osd.sh mute", "on-click-middle": "pavucontrol",
+                   "on-click": "~/.local/bin/myos-panel sound", "on-click-right": S + "osd.sh mute", "on-click-middle": "pavucontrol",
                    "on-scroll-up": S + "osd.sh vol-up", "on-scroll-down": S + "osd.sh vol-down"},
     "network": {"format-wifi": I["wifi"], "format-ethernet": I["eth"], "format-disconnected": I["wifi_off"],
                 "tooltip-format-wifi": "{essid}  {signalStrength}%\n{ipaddr}", "tooltip-format-ethernet": "{ifname} {ipaddr}",
@@ -155,14 +155,15 @@ wb = {
                   "tooltip-format-enumerate-connected": "{device_alias}", "on-click": "~/.local/bin/myos-panel bluetooth"},
     "battery": {"states": {"warning": 25, "critical": 12}, "format": "{icon} {capacity}%", "format-charging": I["charge"] + " {capacity}%",
                 "format-plugged": I["charge"] + " {capacity}%", "format-icons": [I["bat10"], I["bat30"], I["bat50"], I["bat70"], I["batf"]],
-                "tooltip-format": "{timeTo}  ·  {power:.1f} W\nClick: battery health · right-click: power settings",
+                "tooltip-format": "{timeTo}  ·  {power:.1f} W\nClick: battery and power mode · right-click: power settings",
                 "on-click": "~/.local/bin/myos-panel battery", "on-click-right": S + "settings.sh power"},
     "tray": {"icon-size": 16, "spacing": 10},
     "custom/notifications": {"exec": "swaync-client -swb", "return-type": "json", "format": "{icon}", "escape": True,
                              "format-icons": {"notification": I["bell_ring"], "none": I["bell"], "dnd-notification": I["bell_off"],
                                               "dnd-none": I["bell_off"], "inhibited-notification": I["bell_ring"], "inhibited-none": I["bell"]},
-                             "tooltip-format": "Notifications  (Super+N)\nRight-click: do not disturb",
+                             "tooltip-format": "Notifications  (Super+Ctrl+N)\nRight-click: do not disturb",
                              "on-click": "swaync-client -t -sw", "on-click-right": "swaync-client -d -sw"},
+    "custom/control": {"format": "\U000F062E", "tooltip-format": "Control center  (Super+N)", "on-click": "~/.local/bin/myos-panel control"},
     "custom/power": {"format": I["power"], "tooltip-format": "Power menu  (Super+Shift+E)", "on-click": "~/.config/hypr/scripts/power-menu.sh"},
 }
 write("waybar/config.jsonc", json.dumps(wb, indent=2, ensure_ascii=False))
@@ -178,12 +179,12 @@ tooltip label {{ color: {P['text']}; padding: 7px 10px; font-size: 12.5px; }}
 .modules-right {{ padding-right: 4px; }}
 
 /* one quiet shape for everything clickable: plain text, soft highlight on hover */
-#custom-launcher, #window, #custom-clock, #network, #bluetooth, #pulseaudio, #battery, #custom-notifications, #custom-ai,
-#custom-more, #tray, #idle_inhibitor, #custom-power-profile, #cpu, #memory, #temperature, #custom-system {{
+#custom-launcher, #window, #custom-clock, #network, #bluetooth, #pulseaudio, #battery, #custom-notifications, #custom-control, #custom-ai,
+#custom-more, #tray, #custom-awake, #custom-power-profile, #cpu, #memory, #temperature, #custom-system {{
   margin: 4px 1px; padding: 0 8px; border-radius: 7px; transition: background-color 160ms ease, color 160ms ease;
 }}
 #custom-launcher:hover, #custom-clock:hover, #network:hover, #bluetooth:hover, #pulseaudio:hover, #battery:hover,
-#custom-notifications:hover, #custom-ai:hover, #custom-more:hover, #idle_inhibitor:hover, #custom-power-profile:hover,
+#custom-notifications:hover, #custom-control:hover, #custom-ai:hover, #custom-more:hover, #custom-awake:hover, #custom-power-profile:hover,
 #cpu:hover, #memory:hover, #temperature:hover, #custom-system:hover {{ background-color: {rgba('#ffffff', 0.10)}; }}
 
 #custom-launcher {{ font-size: 15px; padding: 0 10px; min-width: 16px;
@@ -217,11 +218,11 @@ window#waybar.empty #window {{ padding: 0; margin: 0; }}
 #custom-attention.done:hover {{ background: {rgba(P['green'], 0.42)}; }}
 #custom-agents.waiting {{ color: {P['bg0']}; background: {P['orange']}; font-weight: 600; }}
 #custom-dictate.rec {{ color: {P['bg0']}; background: {P['red']}; font-weight: 600; }}
-#custom-next.none, #custom-agents.none, #custom-attention.none, #custom-dictate.idle, #custom-lockkeys.none, #custom-system.none, #custom-privacy.none {{
+#custom-next.none, #custom-agents.none, #custom-attention.none, #custom-dictate.idle, #custom-lockkeys.none, #custom-system.none, #custom-privacy.none, #custom-awake.off {{
   padding: 0; margin: 0; background: transparent; min-width: 0; }}
 
 /* right: status icons, then the time */
-#network, #bluetooth, #pulseaudio, #custom-notifications, #custom-inbox {{ font-size: 15px; padding: 0 7px; }}
+#network, #bluetooth, #pulseaudio, #custom-notifications, #custom-control, #custom-inbox {{ font-size: 15px; padding: 0 7px; }}
 #custom-inbox {{ margin: 4px 1px; border-radius: 7px; transition: background-color 160ms ease; }}
 #custom-inbox:hover {{ background: {rgba('#ffffff', 0.10)}; }}
 #custom-inbox.none {{ color: {P['fog']}; }}
@@ -254,7 +255,7 @@ window#waybar.empty #window {{ padding: 0; margin: 0; }}
 .more-child {{ color: {P['fog']}; }}
 #tray {{ padding: 0 6px; }}
 #tray > .needs-attention {{ background: {rgba(P['red'], 0.3)}; border-radius: 5px; }}
-#idle_inhibitor.activated {{ color: {P['accent']}; }}
+#custom-awake.activated {{ color: {P['accent']}; }}
 #custom-power-profile.performance {{ color: {P['orange']}; }}
 #custom-power-profile.power-saver {{ color: {P['green']}; }}
 #temperature.critical {{ color: {P['red']}; }}
@@ -315,34 +316,16 @@ button selected {{ background-color: @accent; text-color: {P['bg0']}; }}
 """)
 
 # ───────────────────────────── SwayNC ─────────────────────────────
-btn = lambda icon, text, cmd: {"label": f"{icon}   {text}", "command": f"sh -c 'swaync-client -cp; sleep 0.3; {cmd}'"}
-tog = lambda icon, text, key: {"label": f"{icon}   {text}", "type": "toggle", "active": False,
-    "command": S + f"cc-toggle.sh {key}", "update-command": S + f"cc-toggle.sh {key} state"}
 write("swaync/config.json", json.dumps({
     "positionX": "right", "positionY": "top", "layer": "overlay", "control-center-layer": "top",
     "control-center-margin-top": 8, "control-center-margin-right": 10, "control-center-margin-bottom": 10,
     "control-center-width": 400, "control-center-height": 700, "fit-to-screen": True, "notification-window-width": 390, "notification-icon-size": 44,
     "timeout": 6, "timeout-low": 3, "timeout-critical": 0, "hide-on-clear": False, "hide-on-action": True,
-    "widgets": ["title", "buttons-grid", "volume", "backlight", "dnd", "notifications"],
+    "widgets": ["title", "dnd", "notifications"],
     "widget-config": {
-        "title": {"text": "Control center", "clear-all-button": True, "button-text": "Clear"},
+        "title": {"text": "Notifications", "clear-all-button": True, "button-text": "Clear"},
         "dnd": {"text": "Do not disturb"},
-        "volume": {"label": I["vol3"], "show-per-app": False},
-        "backlight": {"label": I["b3"], "device": "nvidia_wmi_ec_backlight"},
         "notifications": {"vexpand": False},
-        "buttons-grid": {"buttons-per-row": 2, "actions": [
-            tog(I["wifi"], "Wi-Fi", "wifi"),
-                        tog(I["bt"], "Bluetooth", "bt"),
-                        tog(I["night"], "Night light", "night"),
-                        tog(I["tablet"], "Pad control", "tablet"),
-            btn(I["camera"], "Screenshot", S + "screenshot.sh menu"), btn(I["clip"], "Clipboard", "~/.local/bin/myos-panel clipboard"),
-            btn("\U000F06A9", "Assistant", "~/.local/bin/ai-chat"), btn("\U000F036C", "Talk to assistant", "~/.local/bin/ai-chat --listen"),
-            btn("\U000F0B79", "Find files", "~/.local/bin/ai-search"), btn("\U000F036C", "Dictate", "~/.local/bin/ai-dictate toggle"),
-            btn(I["help"], "Shortcuts", S + "keyhelp.sh"), btn(I["perf"], "Power mode", S + "power-profile.sh cycle"),
-            btn("\U000F062E", "Profile", "~/.local/bin/profile menu"), btn("\U000F058C", "Hydration", "~/.local/bin/myos-hydration panel"),
-            btn("\U000F02CA", "Storage", "~/.local/bin/myos-panel storage"), btn("\U000F0565", "Security", "~/.local/bin/myos-panel security"),
-            btn("\U000F062C", "Projects", "~/.local/bin/myos-panel projects"),
-            btn(I["power"], "Settings", S + "settings.sh"), btn(I["power"], "Power", "~/.config/hypr/scripts/power-menu.sh")]},
     },
 }, indent=2, ensure_ascii=False) + "\n")
 write("swaync/style.css", f"""/* generated by scripts/theme.py — Graphite */
@@ -373,19 +356,8 @@ scrollbar.overlay-indicator:not(.dragging):not(.hovering) {{ opacity: 0.6; }}
 .widget-title {{ color: {P['text']}; font-weight: 600; margin: 14px 12px 10px; }}
 .widget-title > label {{ font-size: 18px; }}
 .widget-title > button {{ background: {P['surface2']}; color: {P['text']}; border-radius: 6px; padding: 4px 10px; border: none; }}
-.widget-buttons-grid {{ padding: 6px; margin: 4px 6px; background: {P['surface']}; border-radius: 10px; }}
-.widget-buttons-grid > flowbox > flowboxchild > button {{ background: {P['surface2']}; color: {P['text']}; border-radius: 7px; min-height: 42px; padding: 0 14px; font-size: 14px; border: none; }}
-.widget-buttons-grid > flowbox > flowboxchild > button label {{ font-size: 14px; }}
-.widget-buttons-grid > flowbox > flowboxchild > button.toggle:checked {{ background: {P['accent']}; color: {P['bg0']}; }}
-.widget-buttons-grid > flowbox > flowboxchild > button:hover {{ background: {P['border']}; }}
-.widget-buttons-grid > flowbox > flowboxchild > button.toggle:checked:hover {{ background: {P['accent_hi']}; color: {P['bg0']}; }}
 .control-center button:focus, .notification-action:focus, .notification-default-action:focus {{ outline: 2px solid {P['accent']}; outline-offset: -2px; }}
 .close-button:hover {{ background: {P['red']}; color: {P['bg0']}; }}
-.widget-volume, .widget-backlight {{ background: {P['surface']}; border-radius: 8px; margin: 4px 6px; padding: 6px 10px; }}
-trough {{ background: {P['surface2']}; border-radius: 99px; min-height: 6px; }}
-highlight {{ background: {P['accent']}; border-radius: 99px; }}
-slider {{ background: {P['accent_hi']}; border-radius: 99px; min-width: 14px; min-height: 14px; box-shadow: none; }}
-.widget-mpris-player {{ background: {P['surface']}; border-radius: 8px; margin: 4px 6px; padding: 8px; }}
 .widget-dnd {{ margin: 6px 12px; color: {P['fog']}; }}
 .widget-dnd > switch {{ background: {P['surface2']}; border-radius: 99px; }}
 .widget-dnd > switch:checked {{ background: {P['accent']}; }}
@@ -731,6 +703,7 @@ if [ "${{1:-}}" = status ]; then
   pgrep -x wlsunset >/dev/null && echo '{{"text":"{I['night']}","class":"on","tooltip":"Night light ON (Super+F11)"}}' \\
                                 || echo '{{"text":"{I['sun']}","class":"off","tooltip":"Night light off (Super+F11)"}}'; exit 0
 fi
+trap 'sleep 0.2; pkill -RTMIN+17 waybar' EXIT     # the bar icon follows at once
 if pkill -x wlsunset; then notify-send -t 1500 "Night light" "Off"
 else setsid -f wlsunset -t 4000 -T 4001 -S 06:30 -s 19:00 >/dev/null 2>&1; notify-send -t 1500 "Night light" "On until you turn it off"; fi
 """)

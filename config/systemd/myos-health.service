@@ -1,0 +1,9 @@
+[Unit]
+Description=KadaOS health check (notifies only when something fails)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/healthcheck --notify
+# Exit code = number of failures; the notification already says so, so the unit itself isn't marked failed.
+SuccessExitStatus=1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+Nice=10

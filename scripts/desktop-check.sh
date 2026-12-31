@@ -69,6 +69,7 @@ if [ "$ui_only" != --ui ]; then
 echo "Work layouts and security menu"
 chk "work layout parser" 'python3 "$S/flow.py" --dry-run "chrome and 2 terminals" | python3 -c "import json,sys; assert json.load(sys.stdin)==[\"chrome\",\"terminal\",\"terminal\"]"'
 chk "seclab catalogue matches repo" "cmp -s '$root/config/security/tools.json' '$HOME/.local/share/security-workbench/tools.json'"
+chk "seclab actions match repo" "cmp -s '$root/config/security/actions.json' '$HOME/.local/share/security-workbench/actions.json'"
 chk "seclab executable matches repo" "cmp -s '$root/config/security/seclab' '$HOME/.local/share/security-workbench/seclab'"
 chk "board (remote devices) matches repo" "cmp -s '$root/config/remote/board.py' '$HOME/.local/share/myos/remote/board.py' && test -x '$HOME/.local/bin/board'"
 chk "battery-health matches repo"            "cmp -s '$root/config/desktop/battery.py' '$HOME/.local/share/myos/battery.py' && test -x '$HOME/.local/bin/battery-health'"
@@ -83,6 +84,8 @@ chk "secret scan before commits (global hook)" "cmp -s '$root/config/git/secret-
 chk "profile (work profiles) matches repo"  "cmp -s '$root/config/desktop/profile.py' '$HOME/.local/share/myos/profile.py' && test -x '$HOME/.local/bin/profile'"
 chk "security-check matches repo"            "cmp -s '$root/config/desktop/security.py' '$HOME/.local/share/myos/security.py' && test -x '$HOME/.local/bin/security-check'"
 chk "disk (storage cleanup) matches repo"   "cmp -s '$root/config/desktop/disk.py' '$HOME/.local/share/myos/disk.py' && test -x '$HOME/.local/bin/disk'"
+chk "healthcheck installed + daily timer on" "cmp -s '$root/scripts/healthcheck.sh' '$HOME/.local/share/myos/healthcheck.sh' && test -x '$HOME/.local/bin/healthcheck' && systemctl --user is-enabled --quiet myos-health.timer"
+chk "backup timer on (daily while the HDD is in)" "cmp -s '$root/config/systemd/myos-backup.service' '$HOME/.config/systemd/user/myos-backup.service' && systemctl --user is-enabled --quiet myos-backup.timer"
 chk "job (memory-capped jobs) matches repo" "cmp -s '$root/config/desktop/job.py' '$HOME/.local/share/myos/job.py' && test -x '$HOME/.local/bin/job'"
 chk "phone (phone link) matches repo"       "cmp -s '$root/config/phone/phone.py' '$HOME/.local/share/myos/phone/phone.py' && test -x '$HOME/.local/bin/phone'"
 echo "AI layer"

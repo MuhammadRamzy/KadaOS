@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily KadaOS health check
+
+[Timer]
+OnCalendar=*-*-* 11:00
+OnStartupSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

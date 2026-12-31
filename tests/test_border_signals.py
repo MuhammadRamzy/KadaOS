@@ -53,11 +53,10 @@ class T(unittest.TestCase):
 
     def test_attention_rules(self):
         opened, last = {"0xnew": 100.0}, {}
-        self.assertFalse(bs.attention_wanted("0xnew", opened, 100.5, last, None), "a window that is just opening")
-        self.assertFalse(bs.attention_wanted("0xa", opened, 200.0, last, "0xa"), "the focused window")
-        self.assertTrue(bs.attention_wanted("0xa", opened, 200.0, last, "0xb"))
-        self.assertFalse(bs.attention_wanted("0xa", opened, 230.0, last, "0xb"), "once a minute per window")
-        self.assertTrue(bs.attention_wanted("0xa", opened, 261.0, last, "0xb"))
+        self.assertFalse(bs.attention_wanted("0xnew", opened, 100.5, last), "a window that is just opening")
+        self.assertTrue(bs.attention_wanted("0xa", opened, 200.0, last))
+        self.assertFalse(bs.attention_wanted("0xa", opened, 230.0, last), "once a minute per window")
+        self.assertTrue(bs.attention_wanted("0xa", opened, 261.0, last))
 
     def test_settings_defaults_and_overrides(self):
         with tempfile.TemporaryDirectory() as d:

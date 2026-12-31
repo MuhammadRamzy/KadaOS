@@ -1,5 +1,5 @@
 """Offline checks for AI Chat logic (no GTK window, no network, no model)."""
-import importlib.util, tempfile, unittest
+import importlib.util, json, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,6 +28,14 @@ class Web(unittest.TestCase):
         self.assertIn('[1] A — https://a (published 2026-11-01)\nsnip A', ctx)
         self.assertIn('[2] B — https://b\nbody B', ctx)
         self.assertEqual(src, results)
+
+
+class Voice(unittest.TestCase):
+    def test_a_heard_question_is_not_an_error(self):
+        self.assertEqual(chat.voice_error(b'x', 'set a timer', False), '')
+        self.assertIn('make that out', chat.voice_error(b'x', '', False))
+        self.assertIn('hear anything', chat.voice_error(b'', '', False))
+        self.assertEqual(chat.voice_error(b'', '', True), '')
 
 
 class Conversation(unittest.TestCase):
@@ -94,10 +102,11 @@ class Agent(unittest.TestCase):
         self.assertIn('nightlight.sh', ran[0])
         self.assertIn('unknown action', chat.run_agent_tool('desktop_action', {'action': 'rm -rf /'}, run=ran.append)[0])
 
-    def test_open_app_quotes(self):
-        ran = []
-        chat.run_agent_tool('open_app', {'name': 'firefox'}, run=ran.append)
-        self.assertIn('gtk-launch firefox', ran[0])
+    def test_open_app_never_runs_a_command(self):
+        with patch.object(chat.EVERYDAY, 'installed', return_value=[('firefox', 'Firefox')]), patch.object(chat.EVERYDAY.subprocess, 'Popen') as pop:
+            for bad in ('poweroff', '/tmp/x.sh', 'bash'):
+                self.assertFalse(chat.run_agent_tool('open_app', {'name': bad})[1])
+            pop.assert_not_called()
 
     def test_agent_messages_include_system_and_history(self):
         hist = [{'role': 'user', 'content': 'hi'}, {'role': 'assistant', 'content': 'hello'}, {'role': 'user', 'content': 'now'}]
@@ -128,6 +137,68 @@ class Controls(unittest.TestCase):
             self.assertTrue(pop.called)
 
 
+class Reliable(unittest.TestCase):
+    """The agent loop with a scripted model: it must always end with an answer, and everyday requests never need the model."""
+    def ask(self, text, replies, **kw):
+        import contextlib, io
+        sent = []
+        def req(path, body, timeout=0):
+            sent.append(json.loads(json.dumps(body))); r = replies.pop(0) if replies else {}
+            return contextlib.closing(io.BytesIO(json.dumps({'message': r, 'done': True}).encode() + b'\n'))
+        with patch.object(chat.fai, '_req', req), patch.object(chat.fai, 'ensure_server'), patch.object(chat, 'log_action'), \
+             patch.object(chat, 'user_window', return_value=None):
+            out = ''.join(p for k, p in chat.agent_stream([{'role': 'user', 'content': text}], **kw) if k == 'token')
+        return out, sent
+
+    def test_silent_model_is_asked_again_then_the_steps_are_reported(self):
+        call = {'tool_calls': [{'function': {'name': 'calculate', 'arguments': {'expression': '2+2'}}}]}
+        out, sent = self.ask('add it up', [call, {'content': ''}, {'content': 'It is 4.'}])
+        self.assertEqual(out, 'It is 4.'); self.assertNotIn('tools', sent[-1])
+        out, _ = self.ask('add it up', [call, {'content': ''}, {'content': ''}])
+        self.assertIn("couldn't finish", out); self.assertIn('calculating 2+2: done', out)
+
+    def test_step_limit_still_ends_with_an_answer(self):
+        calls = [{'tool_calls': [{'function': {'name': 'calculate', 'arguments': {'expression': f'{i}+1'}}}]} for i in range(8)]
+        out, sent = self.ask('count', calls + [{'content': 'Eight sums.'}])
+        self.assertEqual(out, 'Eight sums.'); self.assertEqual(len(sent), 9)
+
+    def test_big_results_fit_in_the_models_memory(self):
+        msgs = [{'role': 'system', 'content': 's'}, {'role': 'user', 'content': 'q'}] + [{'role': 'tool', 'content': 'x' * 8000}] * 6
+        got = chat.fit(msgs); self.assertLessEqual(sum(len(m['content']) for m in got[1:]), chat.MAX_LIVE_CHARS)
+        self.assertGreater(len(got[-1]['content']), len(got[2]['content']), 'the newest results keep the most')
+
+    def test_everyday_requests_skip_the_model(self):
+        with patch.object(chat.EVERYDAY.ALARM, 'do', return_value=('Set. Timer: x', True)) as do:
+            out, sent = self.ask('timer 10 min tea', []); do.assert_called_once_with('timer 10 min tea')
+        self.assertEqual((out, sent), ('Set. Timer: x', []))
+        self.assertFalse(chat.needs_web('set an alarm for 7 tomorrow')); self.assertTrue(chat.needs_web('weather tomorrow'))
+
+    def test_files_are_written_only_after_a_yes_and_never_outside_home(self):
+        with tempfile.TemporaryDirectory(dir=Path.home()) as d:
+            f = Path(d) / 'a/page.html'; go = lambda ans, **a: chat.run_agent_tool('write_file', a, confirm=lambda *x: ans)
+            self.assertEqual(go(False, path=str(f), content='x'), ('the user declined', False)); self.assertFalse(f.exists())
+            self.assertTrue(go(True, path=str(f), content='one')[1]); self.assertTrue(go(True, path=str(f), content='two')[1])
+            self.assertEqual(f.read_text(), 'two\n'); self.assertEqual([b.read_text() for b in f.parent.glob('*.bak')], ['one\n'])
+            self.assertEqual(chat.run_agent_tool('read_file', {'path': str(f)})[0], 'two\n')
+        for bad in ('/etc/x', '~/../x', '~/.ssh/config', ''): self.assertFalse(go(True, path=bad, content='x')[1], bad)
+        self.assertTrue(chat.run_agent_tool('read_file', {'path': '~/.codex/auth.json'})[0].startswith(('refused', 'file not found')))
+        self.assertTrue(chat.run_agent_tool('read_file', {'path': '/etc/hostname'})[0].startswith('refused'))
+
+    def test_two_refusals_end_in_an_answer(self):
+        call = lambda c: {'tool_calls': [{'function': {'name': 'run_command', 'arguments': {'command': c}}}]}
+        out, sent = self.ask('do it', [call('rm a'), call('rm b'), {'content': 'You said no.'}])
+        self.assertTrue(out.endswith('You said no.')); self.assertEqual(len(sent), 3); self.assertNotIn('tools', sent[-1])
+
+    def test_refused_diagnostic_asks_instead_of_failing(self):
+        asked = []
+        out, _ = chat.run_agent_tool('run', {'command': 'curl -s example.test | wc -c'}, confirm=lambda *a: asked.append(a) or False)
+        self.assertIn('declined', out); self.assertEqual(asked[0][1], 'curl -s example.test | wc -c')
+
+    def test_model_cannot_drop_the_network_unasked(self):
+        with patch.object(chat, 'control_apply') as ap:
+            self.assertIn('declined', chat.run_agent_tool('show_control', {'control': 'wifi', 'value': 'off'})[0]); ap.assert_not_called()
+
+
 class DoAnything(unittest.TestCase):
     def test_run_command_needs_approval_and_refuses_sudo(self):
         with tempfile.TemporaryDirectory() as d:
@@ -152,7 +223,8 @@ class DoAnything(unittest.TestCase):
     def test_always_allow_only_simple_safe_commands(self):
         self.assertEqual(chat.allow_key('mkdir -p ~/x'), 'mkdir')
         self.assertEqual(chat.allow_key('hyprctl dispatch workspace 2'), 'hyprctl')
-        for bad in ['mkdir x && rm -rf ~', 'echo hi > f', 'rm -rf x', 'ls $(whoami)', 'bash -c ls', 'cat a | sh']:
+        for bad in ['LD_PRELOAD=/tmp/x.so ls', 'PATH=/tmp ls', '/tmp/evil/ls', 'env rm -rf x', 'python3.14 -c x', 'ssh h', 'npm run x', 'timeout 9 sh',
+                    'hyprctl dispatch exec poweroff', 'hyprctl --batch x', 'disk clean trash', 'mkdir x && rm -rf ~', 'echo hi > f', 'rm -rf x', 'ls $(whoami)', 'bash -c ls', 'cat a | sh']:
             self.assertIsNone(chat.allow_key(bad), bad)
         with tempfile.TemporaryDirectory() as d, patch.object(chat, 'ALLOW', Path(d) / 'allow.json'), \
              patch.object(chat, 'run_capture', return_value=(0, 'done')):
@@ -465,6 +537,22 @@ class SlashAutocomplete(unittest.TestCase):
         conv = chat.slash_suggestions('/convert rep', recent=['/home/u/report.pdf', '/home/u/cat.png'])
         self.assertEqual(conv, [('/convert /home/u/report.pdf to ', 'report.pdf', '/home/u', False)])
         self.assertEqual(chat.slash_suggestions('/convert a.pdf to png', recent=['/x/a.pdf']), [])
+
+
+class LaptopTools(unittest.TestCase):
+    def test_risky_actions_ask_and_a_no_means_no(self):
+        ran = []; old = chat.run_capture; chat.run_capture = lambda argv, *a, **k: (ran.append(argv), (0, "ok"))[1]
+        exists = chat.Path.exists; chat.Path.exists = lambda self: True
+        try:
+            self.assertEqual(chat.run_agent_tool("manage", {"action": "stop_port", "target": "3000"}, confirm=lambda *a: False), ("the user declined", False)); self.assertEqual(ran, [])
+            self.assertEqual(chat.run_agent_tool("manage", {"action": "fans_full"}), ("the user declined", False)); self.assertEqual(ran, [])
+            self.assertTrue(chat.run_agent_tool("manage", {"action": "stop_port", "target": "3000"}, confirm=lambda *a: True)[1]); self.assertEqual(ran[0][1:], ["stop-port", "3000"])
+            self.assertTrue(chat.run_agent_tool("manage", {"action": "stop_port", "target": "; reboot"}, confirm=lambda *a: True)[0].startswith("not done"))
+        finally: chat.run_capture = old; chat.Path.exists = exists
+
+    def test_follow_up_buttons(self):
+        got = chat.step_actions([{"tool": "check", "args": {"what": "disk"}, "out": "- npm cache: 1 GB (`npm`)\n- pip cache: 2 MB (`pip`)"}, {"tool": "run", "args": {}, "out": ""}])
+        self.assertEqual([(a[0], a[3]) for a in got], [("Free all of it", "Free this space: npm pip"), ("Open Storage", "storage")])
 
 
 class SmartActions(unittest.TestCase):
