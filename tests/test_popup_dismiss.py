@@ -36,5 +36,20 @@ class PopupDismiss(unittest.TestCase):
                 self.assertEqual(self.closes(cls_, pos), want)
 
 
+class ClicksOnNotifications(unittest.TestCase):
+    """A panel takes every click, even on a notification above it, unless system-adapt.py makes it let go (the alarm that wouldn't stop)."""
+    def test_panel_lets_go_while_a_notification_shows(self):
+        import importlib.util
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location("adapt", SCRIPT.parents[2] / "ai/system-adapt.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        showing, calls = False, []
+        with patch.object(m, "sh", lambda *a, **k: calls.append(a[-1])):
+            for line, want, call in [("openwindow>>a1,1,org.myos.Panel,Quick Settings", False, None), ("openlayer>>waybar", False, None),
+                                     ("openlayer>>swaync-notification-window", True, "0"), ("openwindow>>a2,1,kitty,x", True, None),
+                                     ("openwindow>>a1,1,org.myos.Panel,Quick Settings", True, "0"), ("closelayer>>swaync-notification-window", False, "unset")]:
+                with self.subTest(line):
+                    calls.clear(); showing = m.popup_clicks(line, showing); self.assertEqual((showing, calls), (want, [call] if call else []))
+
+
 if __name__ == "__main__":
     unittest.main()

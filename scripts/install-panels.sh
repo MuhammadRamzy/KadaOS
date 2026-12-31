@@ -17,6 +17,7 @@ install -Dm644 "$root/config/brand/kadaos-icon.svg" ~/.local/share/icons/hicolor
 install -Dm755 "$root/config/desktop/bin/myos-pick" ~/.local/bin/myos-pick
 install -Dm755 "$root/config/desktop/job.py" ~/.local/share/myos/job.py && ln -sfn ~/.local/share/myos/job.py ~/.local/bin/job
 install -Dm755 "$root/config/desktop/alarm.py" ~/.local/share/myos/alarm.py && ln -sfn ~/.local/share/myos/alarm.py ~/.local/bin/alarm
+install -Dm755 "$root/config/desktop/agenda.py" ~/.local/share/myos/agenda.py && ln -sfn ~/.local/share/myos/agenda.py ~/.local/bin/agenda
 install -Dm755 "$root/config/desktop/disk.py" ~/.local/share/myos/disk.py && ln -sfn ~/.local/share/myos/disk.py ~/.local/bin/disk
 install -Dm755 "$root/config/desktop/security.py" ~/.local/share/myos/security.py && ln -sfn ~/.local/share/myos/security.py ~/.local/bin/security-check
 install -Dm755 "$root/config/desktop/profile.py" ~/.local/share/myos/profile.py && ln -sfn ~/.local/share/myos/profile.py ~/.local/bin/profile

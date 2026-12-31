@@ -79,11 +79,6 @@ calendar { font-size: 11pt; padding: 4px; }
 calendar:selected { background: @accent_bg_color; color: @accent_fg_color; border-radius: 8px; }
 calendar.highlight, calendar:backdrop.highlight { color: @accent_color; font-weight: 800; }
 .cal-up { font-size: 10pt; font-weight: 700; opacity: .6; }
-.cal-ev { padding: 6px 8px; border-radius: 9px; }
-.cal-ev:hover { background: alpha(@view_fg_color, .05); }
-.cal-ev-when { font-size: 9pt; opacity: .75; }
-.cal-ev-title { font-size: 11pt; }
-.cal-ev-cal { font-size: 8.5pt; opacity: .5; }
 .phone-card { padding-top: 6px; padding-bottom: 6px; }
 .phone-icon.on { color: @accent_color; }
 .phone-icon.away { opacity: .45; }
@@ -93,6 +88,7 @@ calendar.highlight, calendar:backdrop.highlight { color: @accent_color; font-wei
 .bat-big { font-size: 26pt; }
 .bat-chart { margin: 0 6px; }
 calendar, calendar > header, calendar > grid { background: none; border: none; }
+calendar > grid > label:checked:not(:selected) { color: @accent_color; font-weight: 800; }   /* a day with something on it */
 .big-now { font-size: 22pt; font-weight: 800; font-feature-settings: "tnum"; }
 progressbar.meter trough, progressbar.meter progress { min-height: 6px; border-radius: 99px; }
 progressbar.meter.high progress { background: @warning_color; }
@@ -528,121 +524,152 @@ class ClipboardPage(Gtk.Box):
             return True
         return False
 
-# ───────────────────────── calendar events (EDS/GOA) ─────────────────────────
-def calendar_events(days=14, limit=25):
-    """Upcoming events from the GNOME Online Accounts calendars via Evolution Data Server.
-    Returns [(timestamp, summary, calendar_name, all_day)], soonest first. [] if EDS is unavailable.
-    Each calendar is queried in parallel with a short wait so one slow source can't stall the panel."""
-    try:
-        import gi
-        gi.require_version("EDataServer", "1.2"); gi.require_version("ECal", "2.0")
-        from gi.repository import EDataServer, ECal
-        import datetime, concurrent.futures
-    except Exception:
-        return []
-    try:
-        reg = EDataServer.SourceRegistry.new_sync(None)
-    except Exception:
-        return []
-    now = datetime.datetime.now()
-    start = int(datetime.datetime(now.year, now.month, now.day).timestamp())
-    end = start + days * 86400
+# ───────────────────────── calendar (agenda.py reads and writes it) ─────────────────────────
+def _agenda():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("agenda", Path(__file__).resolve().with_name("agenda.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+AGENDA = _agenda()
 
-    def one(s):
-        ev, name = [], s.get_display_name()
-        def cb(comp, istart, iend, _c=None, _u=None):
-            try:
-                ev.append((istart.as_timet(), comp.get_summary() or "(no title)", name, istart.is_date()))
-            except Exception:
-                pass
-            return True
-        try:
-            c = ECal.Client.connect_sync(s, ECal.ClientSourceType.EVENTS, 2, None)
-            c.generate_instances_sync(start, end, None, cb, None)
-        except Exception:
-            pass
-        return ev
-
-    srcs = [s for s in reg.list_sources(EDataServer.SOURCE_EXTENSION_CALENDAR) if s.get_enabled()]
-    out = []
-    try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-            for ev in ex.map(one, srcs):
-                out.extend(ev)
-    except Exception:
-        return []
-    out.sort()
-    return out[:limit]
-
-# ───────────────────────── window / app ─────────────────────────
 class CalendarPage(Gtk.Box):
+    """Month, what's coming, a box to add things in plain words, and timers. Pick a day to see (or fill) that day."""
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self.win = win
-        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_start=20, margin_end=20, margin_top=18, margin_bottom=4)
+        self.win, self.day, self._events, self._gen, self._asked, self._quiet = win, None, [], 0, 0, False
+        top = Gtk.Box(margin_start=20, margin_end=12, margin_top=14); self.append(top)
+        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True); top.append(head)
         self.big = Gtk.Label(xalign=0, css_classes=["cal-time"]); self.date = Gtk.Label(xalign=0, css_classes=["cal-date"])
-        head.append(self.big); head.append(self.date); self.append(head)
-        self.cal = Gtk.Calendar(margin_start=12, margin_end=12, margin_top=6, margin_bottom=6, hexpand=True)
-        self.append(self.cal)
-        self.up_title = Gtk.Label(label="Upcoming", xalign=0, css_classes=["cal-up"], margin_start=20, margin_top=4, visible=False)
-        self.append(self.up_title)
-        self.events_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_start=12, margin_end=12)
-        esw = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER); esw.set_child(self.events_box)
-        self.append(esw)
-        self.timers = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=12, margin_end=12, margin_top=6)
-        if (HOME / ".local/bin/alarm").exists(): self.append(self.timers); self._build_timers()
-        today = Gtk.Button(label="Today", css_classes=["flat"], margin_bottom=12, margin_top=4, halign=Gtk.Align.CENTER)
-        today.connect("clicked", lambda *_: self._today()); self.append(today)
-        self._events = []; self._loaded_at = 0
+        head.append(self.big); head.append(self.date)
+        for icon, tip, fn in (("view-refresh-symbolic", "Get the latest from Google", lambda *_: self._sync(True)),
+                              ("web-browser-symbolic", "Open Google Calendar", lambda *_: self._web(time.time()))):
+            b = Gtk.Button(icon_name=icon, tooltip_text=tip, css_classes=["flat", "circular"], valign=Gtk.Align.CENTER); b.connect("clicked", fn); top.append(b)
+        self.new = Gtk.Entry(placeholder_text="Add: lunch with Ali tomorrow 1pm", margin_start=16, margin_end=16, margin_top=8)
+        self.new.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "list-add-symbolic")
+        self.new.connect("changed", self._preview); self.new.connect("activate", self._add); self.append(self.new)
+        self.hint = Gtk.Label(xalign=0, wrap=True, css_classes=["hint", "dim-label"], margin_start=20, margin_end=20, margin_top=4, visible=False); self.append(self.hint)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_bottom=12)
+        sw = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER); sw.set_child(body); self.append(sw)
+        self.cal = Gtk.Calendar(margin_start=12, margin_end=12, margin_top=4, margin_bottom=2, hexpand=True); body.append(self.cal)
+        self._shown, self._dom = self._month(), self.cal.get_date().get_day_of_month(); self.cal.connect("day-selected", self._picked)
+        for sig in ("next-month", "prev-month", "next-year", "prev-year"): self.cal.connect(sig, lambda *_: self._turned())
+        bar = Gtk.Box(margin_start=20, margin_end=16); body.append(bar)
+        self.up_title = Gtk.Label(label="Coming up", xalign=0, hexpand=True, css_classes=["cal-up"]); bar.append(self.up_title)
+        self.back = Gtk.Button(label="Today", css_classes=["flat"], visible=False); self.back.connect("clicked", lambda *_: (self._today(), self._load())); bar.append(self.back)
+        self.events_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=16, margin_end=16); body.append(self.events_box)
+        self.timers = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=16, margin_end=16, margin_top=14)
+        if (HOME / ".local/bin/alarm").exists(): body.append(self.timers); self._build_timers()
         self._tick()
         GLib.timeout_add_seconds(30, self._tick)
 
     def on_show(self):
-        self._today(); self._tick(); self._load_timers()
-        if time.time() - self._loaded_at > 60:   # cache for a minute
-            threading.Thread(target=self._load_events, daemon=True).start()
-        else:
-            self._render_events()
+        self._today(); self._tick(); self._load_timers(); self._load(); self._sync(False)
 
-    def _load_events(self):
-        evs = calendar_events()
-        GLib.idle_add(self._set_events, evs)
+    # which days are shown
+    def _month(self): d = self.cal.get_date(); return d.get_year(), d.get_month()
 
-    def _set_events(self, evs):
-        self._events = evs; self._loaded_at = time.time(); self._render_events(); return False
+    def _picked(self, *_):
+        if self._quiet: return
+        import datetime
+        d = self.cal.get_date().get_day_of_month(); turned = self._month() != self._shown; arrow = turned and d == min(self._dom, d if d >= 28 else 31)
+        self._turned(); self._dom = d
+        if arrow: return                                  # the arrows keep the day number; a click on a grey day of the next month changes it
+        self.day = datetime.date(*self._shown, d); self._preview(); self._render_events()
 
+    def _turned(self):
+        if self._quiet or self._month() == self._shown: return
+        self._shown, self.day = self._month(), None; self._preview(); self._load()
+
+    def _today(self):
+        n = GLib.DateTime.new_now_local(); self._quiet = True
+        self.cal.select_day(n); self._quiet = False; self._shown, self.day, self._dom = self._month(), None, n.get_day_of_month()
+
+    def _load(self):
+        import datetime
+        self._gen += 1; gen, (y, m) = self._gen, self._shown
+        first = datetime.datetime(y, m, 1); after = datetime.datetime(y + m // 12, m % 12 + 1, 1); now = datetime.datetime.now()
+        if (now.year, now.month) == (y, m): after = max(after, now + datetime.timedelta(days=21))
+        def done(evs):
+            if gen == self._gen and evs is not None: self._events = evs; self._render_events()
+        in_background(self.win, None, lambda: AGENDA.events(first.timestamp(), after.timestamp()), done)
+
+    def _sync(self, asked):
+        """Changes made on the phone or the web: GNOME only looks now and then, so ask when you open this (at most every 2 minutes)."""
+        if not asked and time.time() - self._asked < 120: return
+        self._asked = time.time()
+        in_background(self.win, "calendar-sync", lambda: (AGENDA.refresh(), time.sleep(3)), lambda _r: (self._load(), asked and self.win.toast("Calendar is up to date")))
+
+    # adding
+    def _parsed(self): return AGENDA.parse(self.new.get_text(), day=self.day)
+
+    def _preview(self, *_):
+        t = self.new.get_text().strip(); p = self._parsed() if t else None
+        self.hint.set_visible(bool(t)); self.hint.set_text(f"{p['title']} · {AGENDA.day_name(p['at'])}, {AGENDA.hours(p)} · Enter adds it" if p else "Say when: tomorrow 3pm · friday 3-4pm · 6 jan")
+
+    def _add(self, *_):
+        p = self._parsed()
+        if not p: return
+        def done(r):
+            msg, ok = r or ("Couldn't add it", False)
+            self.win.toast(msg)
+            if ok: self.new.set_text(""); self._load()
+        in_background(self.win, "calendar-add", lambda: AGENDA.add(p), done)
+
+    def _delete(self, e):
+        dlg = Adw.AlertDialog(heading="Delete this event?", body=f"{e['title']}\n{AGENDA.day_name(e['at'])}, {AGENDA.hours(e)}\nIt goes from Google Calendar too.")
+        dlg.add_response("no", "Keep"); dlg.add_response("yes", "Delete"); dlg.set_response_appearance("yes", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, r: r == "yes" and in_background(self.win, e["id"], lambda: AGENDA.delete(e["id"]),
+                                                                          lambda m: (self.win.toast(m[0] if m else "Couldn't delete it"), self._load())))
+        self.win.ask(dlg)
+
+    def _web(self, ts): self._open(AGENDA.web(ts))
+    def _open(self, url):
+        self.win.hide_panel(); subprocess.Popen(["xdg-open", url], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # showing
     def _render_events(self):
         import datetime
-        child = self.events_box.get_first_child()
-        while child:
-            self.events_box.remove(child); child = self.events_box.get_first_child()
-        # mark event days in the shown month
-        try:
-            self.cal.clear_marks()
-            ym = (self.cal.get_date().get_year(), self.cal.get_date().get_month())
-            for ts, *_ in self._events:
-                d = datetime.date.fromtimestamp(ts)
-                if (d.year, d.month) == ym:
-                    self.cal.mark_day(d.day)
-        except Exception:
-            pass
-        self.up_title.set_visible(True); self.up_title.set_text("Upcoming" if self._events else "Nothing coming up in the next two weeks")
-        today = datetime.date.today()
-        for ts, summ, cal, allday in self._events[:12]:
-            d = datetime.datetime.fromtimestamp(ts)
-            when = "All day" if allday else d.strftime("%-I:%M %p")
-            day = "Today" if d.date() == today else ("Tomorrow" if (d.date() - today).days == 1 else d.strftime("%a %-d %b"))
-            row = Gtk.Box(spacing=10, css_classes=["cal-ev"])
-            w = Gtk.Label(label=f"{day}\n{when}", xalign=0, css_classes=["cal-ev-when"]); w.set_size_request(92, -1)
-            row.append(w)
-            t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
-            t.append(Gtk.Label(label=summ, xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["cal-ev-title"]))
-            t.append(Gtk.Label(label=cal, xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["cal-ev-cal"]))
-            row.append(t)
-            self.events_box.append(row)
+        clear(self.events_box); self.cal.clear_marks()
+        day_of = datetime.date.fromtimestamp; today = datetime.date.today(); now = time.time()
+        for e in self._events:
+            d, last = day_of(e["at"]), day_of(max(e["at"], e["end"] - 1))
+            while d <= last and (d - day_of(e["at"])).days < 62:
+                if (d.year, d.month) == self._shown: self.cal.mark_day(d.day)
+                d += datetime.timedelta(days=1)
+        this_month = self._shown == (today.year, today.month)
+        if self.day:
+            a = datetime.datetime.combine(self.day, datetime.time()).timestamp(); b = a + 86400
+            evs = [e for e in self._events if e["at"] < b and max(e["end"], e["at"] + 1) > a]; title = AGENDA.day_name(a)
+        else:
+            evs = [e for e in self._events if e["end"] > now] if this_month else self._events
+            title = "Coming up" if this_month else datetime.date(*self._shown, 1).strftime("%B %Y")
+        self.up_title.set_text(title); self.back.set_visible(bool(self.day) or not this_month)
+        if not evs: self.events_box.append(Gtk.Label(label="Nothing here. Type above to add something." if self.day else "Nothing coming up", xalign=0, css_classes=["dim-label"], margin_start=4, margin_bottom=4))
+        box, head = None, None
+        for e in evs[:40]:
+            name = AGENDA.day_name(max(e["at"], now) if this_month and not self.day else e["at"])
+            if box is None or name != head:
+                if not self.day: self.events_box.append(Gtk.Label(label=name, xalign=0, css_classes=["cal-date"], margin_start=4, margin_top=4))
+                head, box = name, Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE); self.events_box.append(box)
+            box.append(self._row(e, now))
+
+    def _row(self, e, now):
+        mins = (e["at"] - now) / 60
+        soon = "" if e["all_day"] else "now" if e["at"] <= now < e["end"] else f"in {mins:.0f} min" if 0 < mins < 90 else f"in {mins / 60:.0f} h" if 0 < mins < 720 else ""
+        row = Adw.ExpanderRow(title=GLib.markup_escape_text(e["title"]), title_lines=2, subtitle_lines=1,
+                              subtitle=GLib.markup_escape_text(" · ".join(x for x in (AGENDA.hours(e), soon, e["where"]) if x)))
+        dot = Gtk.Label(use_markup=True, tooltip_text=e["cal"]); color = e["color"] if re.fullmatch(r"#[0-9a-fA-F]{6}", e["color"]) else "#888888"
+        dot.set_markup(f'<span foreground="{color}">●</span>'); row.add_prefix(dot)
+        if e["link"] and e["end"] > now:
+            j = Gtk.Button(label="Join", valign=Gtk.Align.CENTER, css_classes=["suggested-action"] if mins < 15 else []); j.connect("clicked", lambda *_: self._open(e["link"])); row.add_suffix(j)
+        info = Adw.ActionRow(title=GLib.markup_escape_text(e["where"] or e["cal"]), subtitle=GLib.markup_escape_text(e["cal"] if e["where"] else ""), title_lines=3)
+        w = Gtk.Button(icon_name="web-browser-symbolic", tooltip_text="Open that day in Google Calendar", css_classes=["flat", "circular"], valign=Gtk.Align.CENTER)
+        w.connect("clicked", lambda *_: self._web(e["at"])); info.add_suffix(w)
+        if not (e["readonly"] or e["invite"] or e["repeats"]):
+            x = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete", css_classes=["flat", "circular"], valign=Gtk.Align.CENTER); x.connect("clicked", lambda *_: self._delete(e)); info.add_suffix(x)
+        row.add_row(info); return row
 
     def _build_timers(self):
-        self.timers.append(Gtk.Label(label="Timers and alarms", xalign=0, css_classes=["cal-up"], margin_start=8))
+        self.timers.append(Gtk.Label(label="Timers and alarms", xalign=0, css_classes=["cal-up"], margin_start=4))
         self.set_ = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE, visible=False); self.timers.append(self.set_)
         row = Gtk.Box(spacing=6); self.timers.append(row)
         e = Gtk.Entry(placeholder_text="wake me at 7 · tea in 4 min", hexpand=True)
@@ -675,11 +702,6 @@ class CalendarPage(Gtk.Box):
             b = Gtk.Button(icon_name="window-close-symbolic", css_classes=["flat", "circular"], valign=Gtk.Align.CENTER, tooltip_text="Cancel it")
             b.connect("clicked", lambda _b, i=e["id"]: self._alarm("cancel", i)); row.add_suffix(b); self.set_.append(row)
         return False
-
-    def _today(self):
-        import datetime
-        n = datetime.date.today()
-        self.cal.select_day(GLib.DateTime.new_local(n.year, n.month, n.day, 0, 0, 0))
 
     def _tick(self):
         import datetime
@@ -728,7 +750,7 @@ class InboxPage(Gtk.Box):
         self._box = self.sec.inbox() if self.sec else None      # what you're reading stays listed while the bar clears
         self.refresh()
         if time.time() - self._loaded_at > 120:
-            threading.Thread(target=lambda: GLib.idle_add(self._set_events, calendar_events(days=2, limit=10)), daemon=True).start()
+            threading.Thread(target=lambda: GLib.idle_add(self._set_events, AGENDA.calendar_events(days=2, limit=10)), daemon=True).start()
         if self.sec: self.sec.clear(needs=False)          # opening the inbox = messages and finished agents read
         subprocess.Popen(["pkill", "-RTMIN+13", "waybar"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -3050,7 +3072,7 @@ class Panel(Adw.ApplicationWindow):
         self.back_to = back; self.back_bar.set_visible(bool(back))
         self.page = name; self.stack.set_visible_child_name(name); self.shown_at = time.time()
         room = min((m.get_geometry().height for m in Gdk.Display.get_default().get_monitors()), default=900) - 60   # under the bar
-        self.set_default_size(W, min(816, room) if name == "control" or back else min(700, room) if name in ("sound", "system", "assistant", "calendar", "battery") else 640 if name in ("inbox", "remote", "phone", "storage", "security", "battery", "projects", "services", "tasks") else H)
+        self.set_default_size(W, min(816, room) if name == "control" or back else min(700, room) if name in ("sound", "system", "assistant", "battery") else room if name == "calendar" else 640 if name in ("inbox", "remote", "phone", "storage", "security", "battery", "projects", "services", "tasks") else H)
         self.present(); self.pages[name].on_show()
         GLib.timeout_add(60, self._place)
 

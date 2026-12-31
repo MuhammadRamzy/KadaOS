@@ -275,14 +275,14 @@ def recent_files(xbel_text, limit=200):
     return out[:limit]
 
 # ───────────────────────── commands with values (tested) ─────────────────────────
-def _alarm():
-    """alarm.py beside this file: alarms, timers and reminders for the launcher and the assistant alike."""
+def _beside(name):
+    """alarm.py (alarms, timers, reminders) and agenda.py (calendar) beside this file: the launcher and the assistant share them."""
     import importlib.util
-    p = __import__("pathlib").Path(__file__).resolve().with_name("alarm.py")
+    p = __import__("pathlib").Path(__file__).resolve().with_name(name + ".py")
     if not p.exists(): return None
-    sp = importlib.util.spec_from_file_location("alarm", p); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+    sp = importlib.util.spec_from_file_location(name, p); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
     return m
-ALARM = _alarm()
+ALARM, AGENDA = _beside("alarm"), _beside("agenda")
 
 def parse_command(query, now=None):
     """'volume 30', 'brightness 70', 'timer 10 min tea', 'remind me in 20 min to call Ali', 'remind me at 18:30 to …',
@@ -303,6 +303,9 @@ def parse_command(query, now=None):
         cmd = f"ALARM_FLAGS=--notify {shlex.quote(_os.path.expanduser('~/.local/bin/alarm'))} {shlex.quote(q)}"
         if p["do"] == "set": return (ALARM.describe(p, now), "Rings until you stop it" if p["kind"] != "reminder" else "A notification at that time", cmd)
         return ({"ls": "Show alarms, timers and reminders", "cancel": f"Cancel: {p['what'] or 'the alarm'}", "snooze": "Snooze the alarm", "stop": "Stop the alarm"}[p["do"]], "Alarms", cmd)
+    if AGENDA and re.match(r"(?:(?:add|create|schedule|book|new)\b.*\b)?(?:event|meeting|appointment|interview|call with|lunch with|dinner with)\b|(?:schedule|book)\b|.*\bto (?:my )?calendar$", q, re.I):
+        e = AGENDA.parse(q, now)
+        if e: return (f"Add to calendar: {e['title']}", f"{AGENDA.day_name(e['at'], now)}, {AGENDA.hours(e)}", f"{shlex.quote(_os.path.expanduser('~/.local/bin/agenda'))} add --notify {shlex.quote(q)}")
     m = re.fullmatch(r"(wi-?fi|bluetooth|bt|dnd|do not disturb)\s+(on|off)", q, re.I)
     if m:
         what, on = m[1].lower(), m[2].lower() == "on"

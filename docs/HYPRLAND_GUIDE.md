@@ -108,7 +108,7 @@ The bar stays quiet: things that only matter sometimes appear only while they're
 - **Volume:** scroll to change, right-click to mute, click for the Sound panel: output, microphone, and a volume for each app.
 - **Robot:** click for the Assistant panel: ask, the AI tools, the local model, and your coding agents. Right-click frees the GPU.
 - **CPU, memory, temperature** (chevron) and the orange warning: click for the System panel, which shows what uses the laptop and can close it. **Fans:** speeds are shown there; to switch between automatic and full speed, run `bash scripts/phase19-fans.sh` once (HP's firmware allows only those two, no custom speed).
-- **Clock:** calendar, timers and alarms (type "tea in 4 min"). **Sun icon:** keep awake is on; click to turn it off.
+- **Clock:** your Google calendar, timers and alarms. Type "lunch with Ali tomorrow 1pm" to add an event (it syncs to Google), pick a day to see it, Join opens the meeting. Reminders pop up as set in Google, or 10 minutes before. In a terminal: `agenda`. Timers: "tea in 4 min". **Sun icon:** keep awake is on; click to turn it off.
 - **Wi-Fi:** the network you're on (address, speed, signal, trust level), then saved ones, then the rest.
 - **Battery:** click for time left, power mode and health; right-click for power settings. Brightness is in the control center and on the keyboard keys.
 - The **bell** opens your notifications (right-click for do not disturb). The **sliders** icon next to it opens the control center (Super + N). Everything else lives there.

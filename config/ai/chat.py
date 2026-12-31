@@ -724,8 +724,9 @@ AGENT_TOOLS = [
         "'explain this error on screen', or when get_context's title isn't enough.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "calendar", "description":
-        "The user's upcoming calendar events (their Google/online calendars). Call for 'what's on today', 'am I free at 3', 'next meeting'.",
-        "parameters": {"type": "object", "properties": {"days": {"type": "integer", "description": "how many days ahead, default 2"}}}}},
+        "The user's Google/online calendars: upcoming events, or add one. Call for 'what's on today', 'am I free at 3', 'next meeting', 'put lunch with Ali tomorrow 1pm in my calendar'.",
+        "parameters": {"type": "object", "properties": {"days": {"type": "integer", "description": "how many days ahead, default 2"},
+                                                         "add": {"type": "string", "description": "to add an event: title, day and time in one phrase, e.g. 'lunch with Ali tomorrow 1pm', 'review friday 3-4pm'"}}}}},
     {"type": "function", "function": {"name": "media", "description":
         "Play music and control players. play_music: start a song, artist or mood (query; it plays in the background). "
         "play_pause, play, pause, next, previous, stop, status: control what is already playing.",
@@ -915,6 +916,7 @@ def tool_activity(name, args):
     if name == "read_screen": return "reading the screen"
     if name == "media": return f"media: {args.get('action', '').replace('_', ' ')}"
     if name == "alarm": return f"alarm: {args.get('request', '')[:60]}"
+    if name == "calendar" and args.get("add"): return f"adding to your calendar: {str(args['add'])[:60]}"
     if name == "calendar": return f"checking your calendar ({args.get('days') or 2} days)"
     if name == "remember": return f"remembering: {args.get('fact', '')[:50]}"
     if name == "forget": return f"forgetting: {args.get('about', '')[:50]}"
@@ -1154,6 +1156,11 @@ def run_agent_tool(name, args, run=None, confirm=None, cancel=None, progress=Non
         return media("play_music", query=q) if act == "play_music" or q and act == "play" else media(MEDIA_ALIASES.get(act, act))
     if name == "calendar":
         if not WATCH: return "calendar unavailable", False
+        if args.get("add"):
+            cal = WATCH.agenda(); p = cal and cal.parse(str(args["add"]))
+            if not p: return "not added: no day or time understood. Send e.g. 'lunch with Ali tomorrow 1pm'", False
+            if not (confirm and confirm("Add to your calendar?", f"{p['title']}\n{cal.day_name(p['at'])}, {cal.hours(p)}", "It syncs to Google Calendar.")): return "the user declined", False
+            return cal.add(p)
         try: days = max(1, min(int(args.get("days") or 2), 31))
         except (TypeError, ValueError): days = 2
         evs = WATCH.events(days)

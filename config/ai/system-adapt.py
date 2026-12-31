@@ -106,6 +106,17 @@ def power_loop():
             else: apply_power(now)
             last = now
 
+# ── notifications over an open panel ──
+POPUP = "swaync-notification-window"
+def popup_clicks(line, showing):
+    """Hyprland gives a stay_focused window every click, even one on a notification drawn over it (Stop on a ringing alarm flipped
+    the Wi-Fi switch underneath). So the panel lets go of the pointer while a notification shows. Returns whether one shows now."""
+    ev, _, data = line.partition(">>")
+    if ev in ("openlayer", "closelayer") and data == POPUP: showing = ev == "openlayer"
+    elif not (showing and ev == "openwindow" and ",org.myos.Panel," in data): return showing
+    sh("hyprctl", "dispatch", "setprop", r"class:^(org\.myos\.Panel)$", "stay_focused", "0" if showing else "unset")   # no panel open: does nothing
+    return showing
+
 # ── fullscreen → do not disturb ──
 def events_loop():
     sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
@@ -115,12 +126,14 @@ def events_loop():
     while True:
         try:
             s = socket.socket(socket.AF_UNIX); s.connect(path); buf = b""; active = ""
+            showing = POPUP in sh("hyprctl", "layers").stdout
             while True:
                 chunk = s.recv(4096)
                 if not chunk: break
                 buf += chunk
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1); line = line.decode(errors="replace")
+                    showing = popup_clicks(line, showing)
                     if line.startswith("monitoradded>>") or line.startswith("monitorremoved>>"):
                         time.sleep(0.5); (HOME / ".local/bin/monitors").exists() and sh(str(HOME / ".local/bin/monitors"), "apply")   # saved layout for this set of displays
                     if line.startswith("configreloaded>>") or line.startswith("monitoradded>>") or line.startswith("monitorremoved>>"):
@@ -287,6 +300,34 @@ def memory_loop():
         elif pick == "show": subprocess.Popen([str(HOME / ".local/bin/myos-panel"), "system"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(60 if pick == "close" else 300)
 
+# ── meetings: "in 10 min", with a Join button ──
+REMINDED = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "myos-reminded.json"
+def remind(e, cal):
+    helper = HOME / ".config/hypr/scripts/notify-action.py"; mins = round((e["at"] - time.time()) / 60)
+    when = "now" if mins < 1 else f"in {mins} min" if mins < 90 else f"in {round(mins / 60)} h" if mins < 1440 else cal.day_name(e["at"])
+    acts = (["join=Join"] if e["link"] else []) + ["show=Calendar"]
+    pick = sh(str(helper), "-i", "x-office-calendar-symbolic", "-t", "120", e["title"], " · ".join(x for x in (when, cal.hours(e), e["where"]) if x), *acts).stdout.strip()
+    run = {"join": ["xdg-open", e["link"]], "show": [str(HOME / ".local/bin/myos-panel"), "calendar"]}.get(pick)
+    if run: subprocess.Popen(run, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def meeting_loop():
+    """Nothing else shows calendar reminders in this session. The calendar is read every 10 min (~1 s of CPU, in a process that ends)."""
+    tool = HOME / ".local/share/myos/agenda.py"
+    if not tool.exists(): time.sleep(3600); return
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("agenda", tool); cal = importlib.util.module_from_spec(spec); spec.loader.exec_module(cal)
+    try: done = set(json.loads(REMINDED.read_text()))
+    except (OSError, ValueError): done = set()
+    evs, read = [], 0
+    while True:
+        if time.time() - read > 600:
+            try: evs, read = json.loads(sh("python3", str(tool), "--json", "8", timeout=60).stdout), time.time()
+            except (ValueError, subprocess.TimeoutExpired): read = time.time() - 540      # try again in a minute
+        now = cal.due(evs, time.time(), done)
+        if now: REMINDED.write_text(json.dumps(sorted(done)))
+        for e in now: threading.Thread(target=remind, args=(e, cal), daemon=True).start()
+        time.sleep(20)
+
 # ── health ──
 def health_loop():
     """Backups. Disk, failed services and temperatures belong to watch.py (one warning each, not two)."""
@@ -302,6 +343,6 @@ def health_loop():
         time.sleep(600)
 
 if __name__ == "__main__":
-    for f in (power_loop, events_loop, memory_loop, health_loop, quiet_loop, notif_loop):
+    for f in (power_loop, events_loop, memory_loop, meeting_loop, health_loop, quiet_loop, notif_loop):
         threading.Thread(target=supervised(f), daemon=True, name=f.__name__).start()
     while True: time.sleep(3600)

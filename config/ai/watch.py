@@ -24,16 +24,16 @@ def q(*argv, timeout=8):
     try: return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL).stdout.strip()
     except Exception: return ""
 
-def events(days=1):
-    """[(timestamp, title, calendar, all_day)] from the calendars (reuses the control center's reader); [] if unavailable."""
+def agenda():
+    """The calendar module (config/desktop/agenda.py), or None when it isn't installed."""
     import importlib.util
-    for c in (HOME / ".local/share/myos/panel.py", Path(__file__).resolve().parents[1] / "desktop/panel.py"):
+    for c in (Path(__file__).resolve().parents[1] / "desktop/agenda.py", HOME / ".local/share/myos/agenda.py"):
         if c.exists():
-            try:
-                s = importlib.util.spec_from_file_location("panel", str(c)); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
-                return m.calendar_events(days)
-            except Exception: return []
-    return []
+            s = importlib.util.spec_from_file_location("agenda", str(c)); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+
+def events(days=1):
+    """[(timestamp, title, calendar, all_day)] from the calendars; [] if unavailable."""
+    m = agenda(); return m.calendar_events(days) if m else []
 
 def rd(p):
     try: return Path(p).read_text().strip()

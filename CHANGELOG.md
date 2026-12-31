@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.1 · 2026-12-31 · The alarm that listens
+
+- **Notification buttons work over an open panel**: Hyprland gave every click to the panel underneath, so Stop and Snooze on a ringing alarm
+  did nothing. The panel now lets go of the pointer while a notification shows.
+- **Calendar times are right**: events were read without their time zone and shown hours off. If you use 1.2 or older, update.
+- **A real calendar page**: add events in plain words ("lunch with Ali tomorrow 1pm"), pick a day, join calls, delete, sync with Google. Also in
+  Super + Space, the assistant (asks first) and the terminal (`agenda`). Reminders pop up as set in your calendar.
+
 ## 1.2 · 2026-12-31 · Bring your own cook
 
 - **Build your own with your agent**: `docs/BUILD_WITH_YOUR_AGENT.md` and `llms.txt`. A prompt to paste, rules for the agent, and a catalogue of
@@ -9,7 +17,7 @@
 - **Security lab** (Super + H): 67 tools, each with ready actions; the command is shown before it runs, targets stay in scope, evidence is saved.
 - **Native control center** (Super + N) and top-bar panels for sound, system, battery, Wi-Fi, calendar and the assistant.
 - **Nothing freezes**: questions open inside the panel, slow work runs in the background, clearing space can be stopped.
-- **Lighter**: windows no longer load the NVIDIA driver on two-GPU laptops, the bar's checks cost less than half, and `python3 tests/speed.py`
+- **Lighter**: windows no longer load the NVIDIA driver on two-GPU laptops, the bar's checks cost about half as much, and `python3 tests/speed.py`
   checks every feature's speed and memory against a budget.
 - Phone outbox and file browsing, clipboard pins, unpushed work in Projects, undo for Downloads tidy, a fan switch for HP laptops (`./kada --items fans`).
 

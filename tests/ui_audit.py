@@ -46,6 +46,7 @@ SCENARIOS = {
         ("volume 30", ["Set volume to 30 %"], []),
         ("timer 10 min tea", ["(in 10 min) · tea"], []),
         ("remind me in 20 min to call Ali", ["(in 20 min) · call Ali"], []),
+        ("meeting with Ali tomorrow 3pm", ["Add to calendar: Meeting with Ali", "Tomorrow, 3:00 – 4:00 PM"], []),
         ("kill 3000", ["Stop what's using port 3000"], []),
         ("volume", ["Type a value: volume 30"], []),
         ("nmap", ["Security tool: nmap", "Security recipe: Quick port scan (top 100)"], []),
@@ -80,7 +81,10 @@ SCENARIOS = {
     "panel-clipboard": ("panel", ["panel.py", "clipboard"], None, 2.5, [
         ("example", ["https://example.com"], ["Hello from the sandbox clipboard"]),
     ]),
-    "panel-calendar": ("panel", ["panel.py", "calendar"], None, 2.5, []),
+    "panel-calendar": ("panel", ["panel.py", "calendar"], None, 2.5, [
+        ("dentist tomorrow 4pm", ["Dentist · Tomorrow, 4:00 – 5:00 PM · Enter adds it"], []),
+        ("dentist", ["Say when: tomorrow 3pm · friday 3-4pm · 6 jan"], ["Enter adds it"]),
+    ]),
     "panel-inbox": ("panel", ["panel.py", "inbox"], None, 2.5, []),
     "panel-remote": ("panel", ["panel.py", "remote"], None, 3.0, [
         ("pi", ["pi5", "pi-zero"], ["jetson"]),
@@ -121,7 +125,7 @@ MUST_SEE_ON_OPEN = {
     "panel-sound": ["Output", "Speaker", "Headset", "Microphone", "Built-in mic", "36%", "Muted", "Apps playing", "Chrome · Lofi radio", "Sound settings"],
     "panel-system": ["Processor", "Memory", "Disk", "free of", "Every process"],
     "panel-assistant": ["Open chat", "Dictate", "New agent", "Local model", "Coding agents", "Claude · webshop", "Needs you", "Codex · api-server"],
-    "panel-calendar": ["Nothing coming up", "Timers and alarms", "Tea", "5 min"],
+    "panel-calendar": ["Coming up", "Today", "Sample holiday", "All day", "Sample review", "Room 2", "Join", "Tomorrow", "Lunch with Ali & Sam", "Timers and alarms", "Tea", "5 min"],
     "panel-control-edit": ["Switches", "Shortcuts", "Agent tasks", "Back to the original layout"],
     "panel-control-back": ["Control center", "Storage", "26.8 GB free"],
     "launcher": ["Search anything, or just say what you want", "ESSENTIALS", "Clipboard history", "TIP", "Esc close"],
@@ -750,6 +754,17 @@ def app(name, out):
                             seen.append(f)
                     check(f"{tag} Tab moves between controls (no keyboard trap)", not stuck and len(seen) > 1,
                           f"stuck on {type(last).__name__}" if stuck else f"{len(seen)} stops")
+            if name == "panel-calendar":               # pick a day, add to it, delete, turn the month (events are made up; nothing is saved)
+                import datetime
+                pg = next(w for w in Gtk.Window.list_toplevels() if hasattr(w, "pages")).pages["calendar"]; ag = sys.modules["panel"].AGENDA
+                saved = []; ag.add = lambda p: (saved.append(p), ("Added", True))[1]; ag.delete = lambda i: (saved.append(i), ("Deleted", True))[1]
+                tomorrow = datetime.date.today() + datetime.timedelta(days=1); pg.new.set_text("")
+                pg.cal.select_day(GLib.DateTime.new_local(tomorrow.year, tomorrow.month, tomorrow.day, 0, 0, 0)); pump(0.5)
+                seen = " | ".join(texts()); check("picking a day shows only that day", "Lunch with Ali & Sam" in seen and "Sample review" not in seen, seen[:600])
+                pg.new.set_text("dentist 4pm"); pg.new.emit("activate"); pump(0.5)
+                check("adding uses the picked day", bool(saved) and datetime.datetime.fromtimestamp(saved[0]["at"]) == datetime.datetime.combine(tomorrow, datetime.time(16)), saved)
+                check("the box is empty after adding", pg.new.get_text() == "", pg.new.get_text())
+                pg.back.emit("clicked"); pump(0.5);                 check("Today goes back to everything", pg.day is None and "Sample review" in " | ".join(texts()), texts())
             if name == "panel-control":                # this off-screen display is short, so check the height it gets on the laptop
                 page = wins[0].pages["control"]
                 body = page.stack.get_visible_child().get_child().get_child().measure(Gtk.Orientation.VERTICAL, 400)[1]
@@ -788,6 +803,13 @@ def app(name, out):
     GLib.timeout_add(int(settle * 1000), lambda: audit() or False)
     if entry == "panel":
         import panel
+        import datetime
+        noon = datetime.datetime.combine(datetime.date.today(), datetime.time(12)).timestamp()
+        ev = lambda at, mins, title, **k: {"at": at, "end": at + mins * 60, "title": title, "all_day": False, "cal": "me@example.com", "color": "#9fe1e7", "where": "", "link": "",
+                                           "invite": False, "repeats": False, "readonly": False, "leads": [], "id": title} | k
+        panel.AGENDA.events = lambda a, b: [e for e in (ev(noon - 12 * 3600, 1440, "Sample holiday", all_day=True), ev(time.time() + 600, 30, "Sample review", link="https://meet.google.com/abc", where="Room 2"),
+                                            ev(noon + 86400, 60, "Lunch with Ali & Sam")) if a <= e["at"] < b]
+        panel.AGENDA.refresh = lambda: None
         panel.App().run(sys.argv)
     elif entry == "pick":
         import pick

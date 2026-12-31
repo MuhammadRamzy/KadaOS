@@ -45,6 +45,7 @@ Examples of what to put in the gap:
 | Themed picker for any script (list, grid, input) | [pick.py](../config/desktop/pick.py) | GTK 4 | Reads stdin, prints the choice |
 | Panels for Wi-Fi, sound, battery, storage, projects… in one resident app | [panel.py](../config/desktop/panel.py) · [ADR](decisions/0023-native-control-center.md) | GTK 4, NetworkManager, PipeWire | Slow work never runs on the UI thread; questions open *inside* the panel |
 | Alarms, timers and reminders in plain words | [alarm.py](../config/desktop/alarm.py) | systemd user timers | Survives a restart |
+| Google calendar: see, add in plain words, join, be reminded | [agenda.py](../config/desktop/agenda.py) | evolution-data-server, GNOME Online Accounts | Pass the time zone to `as_timet_with_zone`; never delete invitations from code |
 | App layouts from a sentence ("chrome and two terminals") | [flow.py](../config/hypr/scripts/flow.py) · [ADR](decisions/0008-security-workbench-and-layouts.md) | Hyprland | The sentence is data, never a shell command |
 
 ### A local assistant that is safe and finishes

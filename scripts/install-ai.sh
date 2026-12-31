@@ -10,6 +10,7 @@ install -m755 "$src/voice-ask.py" "$share/voice-ask.py"
 install -m755 "$src/chat.py" "$share/chat.py"
 install -m755 "$src/everyday.py" "$share/everyday.py"   # alarms, apps, music without the model
 install -Dm755 "$root/config/desktop/alarm.py" ~/.local/share/myos/alarm.py && ln -sfn ~/.local/share/myos/alarm.py ~/.local/bin/alarm
+install -Dm755 "$root/config/desktop/agenda.py" ~/.local/share/myos/agenda.py && ln -sfn ~/.local/share/myos/agenda.py ~/.local/bin/agenda
 install -m755 "$src/watch.py" "$share/watch.py"
 install -m755 "$src/secretary.py" "$share/secretary.py"
 # Assistant voice: Kokoro-82M TTS on the CPU in its own venv (keeps the GPU for the LLM); models from kokoro-onnx releases.

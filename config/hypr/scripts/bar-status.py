@@ -205,7 +205,7 @@ def next_event_text(events, now, horizon=90 * 60):
 
 def next_event():
     for d in (Path.home() / ".local/share/myos", Path(__file__).resolve().parents[3] / "config/desktop"):
-        if (d / "panel.py").exists():
+        if (d / "agenda.py").exists():
             sys.path.insert(0, str(d)); break
     # the calendar service is slow to load (~1 s CPU): fetch at most every 10 min, recompute "in N min" every run
     cache = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "bar-events.json"
@@ -215,7 +215,7 @@ def next_event():
         fetched, events = 0, []
     if time.time() - fetched > 600:
         try:
-            from panel import calendar_events
+            from agenda import calendar_events
             events = calendar_events(days=1, limit=60)
             cache.write_text(json.dumps([time.time(), events]))
         except Exception:
