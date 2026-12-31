@@ -68,6 +68,9 @@ SCENARIOS = {
         ("tile 4", ["Tile 4"], ["Tile 1"]),
     ]),
     "picker-input": ("pick", ["pick.py", "--input", "--title", "Rename file"], None, 1.5, []),
+    "security-lab": ("pick", ["pick.py", "--list", "--title", "Security lab · webshop-audit", "--placeholder", "Search tools, checks and evidence"], "seclab", 2.0, [
+        ("tshark", ["tshark"], ["masscan"]),
+    ]),
     "panel-control": ("panel", ["panel.py", "control"], None, 3.0, []),
     "panel-control-edit": ("panel", ["panel.py", "control"], None, 3.0, []),
     "panel-control-back": ("panel", ["panel.py", "control"], None, 3.0, []),
@@ -492,6 +495,9 @@ def app(name, out):
     errors = []
     sys.excepthook = lambda t, v, tb: errors.append(f"{t.__name__}: {v}") or sys.__excepthook__(t, v, tb)
     import io
+    if stdin == "seclab":                          # the lab's own catalogue, as `seclab menu` lists it
+        cat = json.loads((ROOT / "config/security/tools.json").read_text())
+        stdin = "".join(f"{t['name']}\tutilities-terminal-symbolic\t{t['description']}\n" for t in cat)
     if stdin is not None:
         sys.stdin = io.StringIO(stdin)
     import gi
@@ -715,6 +721,7 @@ def app(name, out):
             check("opens a window", wins, [w.get_title() for w in Gtk.Window.list_toplevels()])
             for i, win in enumerate(wins):
                 tag = f"[{win.get_title() or type(win).__name__}]"
+                if os.environ.get("UI_README") and name in ("panel-control", "panel-calendar"): win.set_default_size(400, 864 if name == "panel-control" else 816); pump(0.5)   # its size on a laptop
                 shot = render(win, shots / f"{name}-{i}.png")
                 check(f"{tag} renders", shot)
                 if shot:
@@ -770,7 +777,7 @@ def app(name, out):
                 body = page.stack.get_visible_child().get_child().get_child().measure(Gtk.Orientation.VERTICAL, 400)[1]
                 tall = body + page.get_first_child().measure(Gtk.Orientation.VERTICAL, 400)[1]
                 check("everything fits without scrolling, music included (816 px)", tall <= 816, tall)
-            for s in MUST_SEE_ON_OPEN.get(name, []):
+            for s in [] if os.environ.get("UI_README") else MUST_SEE_ON_OPEN.get(name, []):
                 check(f"shows '{s}'", sees(s), texts()[:15])
             for typed, must, mustnt in steps:
                 field = editable()
@@ -798,6 +805,7 @@ def app(name, out):
 
     # Broadway's frame clock barely ticks with no browser attached, so animations would stall
     # mid-way (half-revealed rows, stale pages). Jump straight to the end state instead.
+    if os.environ.get("UI_README"): GLib.get_real_name = lambda: "Asha"      # public pictures greet nobody real
     Gtk.init()
     Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
     GLib.timeout_add(int(settle * 1000), lambda: audit() or False)

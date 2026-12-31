@@ -15,7 +15,11 @@ and one search box that reaches all of it. Installed with one command.
 [![Local AI](https://img.shields.io/badge/AI-on--device-2c2c31)](#pazhampori-the-local-ai-layer)
 [![Tests](https://img.shields.io/badge/checks-1100%2B-5b9cff)](docs/TESTING.md)
 
-[Install](#one-command-install) · [The menu](#whats-on-the-menu) · [Super + Space](#one-shortcut-super--space) · [Guides](docs/INDEX.md) · [Adapt it](docs/ADAPTING.md) · [**Build your own with your agent**](docs/BUILD_WITH_YOUR_AGENT.md) · [FAQ](#faq)
+[Install](#one-command-install) · [The menu](#whats-on-the-menu) · [See it](#the-counter) · [Guides](docs/INDEX.md) · [Adapt it](docs/ADAPTING.md) · [**Build your own with your agent**](docs/BUILD_WITH_YOUR_AGENT.md) · [FAQ](#faq)
+
+<br>
+
+<img src="docs/assets/screens/hero.jpg" alt="The assistant, the Super + Space search box and the control center on the KadaOS desktop" width="100%">
 
 </div>
 
@@ -28,6 +32,10 @@ runs several AI agents at once) and grew into something anyone can install, take
 
 It's opinionated where it saves you time and switchable everywhere else: every feature has an off switch, every
 setting lives in a file you can edit, and nothing leaves your machine unless you send it.
+
+> **New in 1.2.1**: a calendar page that syncs with Google and takes plain words, meeting reminders with a Join button, and notification buttons that
+> work even over an open panel. Since 1.2: the control center, the security lab, and an assistant that finishes what it starts.
+> [Everything that changed](CHANGELOG.md)
 
 ## Two ways to use it
 
@@ -89,10 +97,11 @@ Hundreds of shortcuts are no use if you have to remember them. In KadaOS you rem
 Press **Super + Space** and type what you want:
 
 - **an app, a feature, a setting, a file, a project**: it opens
-- **plain words**: *"make the screen dimmer"*, *"I'm about to give a talk"*. The local AI understands and suggests the action (it never runs anything without your Enter)
-- **commands with values**: `volume 30`, `timer 10 min tea`, `remind me at 6:30 pm to call home`, `kill 3000`
+- **a plan**: `meeting with Ali tomorrow 3pm` goes in your calendar, `timer 10 min tea` rings
+- **plain words**: *"make the screen dimmer"*. The local AI suggests the action (it never runs anything without your Enter)
+- **commands with values**: `volume 30`, `wifi off`, `kill 3000`, `12*7`, `10 km to mi`
 - **anything else**: Enter searches the web, in the browser window you already have open
-- `? question` asks the assistant · `> command` runs it in a terminal · `12*7`, `10 km to mi`, `sha256 text`
+- `? question` asks the assistant · `> command` runs it in a terminal
 
 Every keyboard shortcut is in there too, with its keys shown, so you learn them by using them.
 What you pick often rises to the top; typos are fine.
@@ -103,37 +112,62 @@ What you pick often rises to the top; typos are fine.
 
 <table>
 <tr>
-<td><img src="docs/assets/screens/launcher-ai.png" alt="Plain-language search"></td>
+<td><img src="docs/assets/screens/launcher-calendar.png" alt="Typing a meeting adds it to the calendar"></td>
 <td><img src="docs/assets/screens/launcher-shortcut.png" alt="Shortcuts with their keys"></td>
-<td><img src="docs/assets/screens/launcher-command.png" alt="Commands with values"></td>
 </tr>
 </table>
 
 ## The counter
 
+Every panel is a native window that opens from the bar, a shortcut or Super + Space. The pictures are the real apps with made-up data.
+
+### Every day
+
+<table>
+<tr>
+<td width="33%" valign="top"><img src="docs/assets/screens/panel-control.png" alt="Control center"><br><b>Control center</b><br>Super + N. Switches that show the real state, sound, brightness, power, music and your own choice of shortcuts.</td>
+<td width="33%" valign="top"><img src="docs/assets/screens/panel-calendar.png" alt="Calendar"><br><b>Calendar</b><br>Your Google calendar, both ways. Type "lunch with Ali tomorrow 1pm", join calls, get reminded. Timers and alarms too.</td>
+<td width="33%" valign="top"><img src="docs/assets/screens/chat.png" alt="The assistant"><br><b>The assistant</b><br>Super + Z. A local model that reads your screen, files and laptop freely, and asks before it changes anything.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="docs/assets/screens/panel-phone.png" alt="Phone link"><br><b>Phone link</b><br>Files, links and clipboard both ways, ring your phone, mirror it, and alerts that reach you anywhere.</td>
+<td width="33%" valign="top"><img src="docs/assets/screens/panel-sound.png" alt="Sound"><br><b>Sound</b><br>Outputs, microphones and a volume for every app that is playing.</td>
+<td width="33%" valign="top"><img src="docs/assets/screens/panel-clipboard.png" alt="Clipboard"><br><b>Clipboard</b><br>Everything you copied: search it, filter it, pin what you paste often.</td>
+</tr>
+</table>
+
+### For the work
+
+<table>
+<tr>
+<td width="33%" valign="top"><img src="docs/assets/screens/panel-projects.png" alt="Projects"><br><b>Projects</b><br>Every repo at a glance: uncommitted work, commits that exist only here, failing CI, open PRs.</td>
+<td width="33%" valign="top"><img src="docs/assets/screens/panel-tasks.png" alt="Agent tasks"><br><b>Agent tasks</b><br>Hand a task to Claude Code or Codex. It works on its own branch while you do something else; review, then merge.</td>
+<td width="33%" valign="top"><img src="docs/assets/screens/panel-services.png" alt="Services"><br><b>Services</b><br>Dev servers and the ports they hold, Docker containers by project: open, stop, start, follow logs.</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="33%" valign="top"><img src="docs/assets/screens/panel-remote.png" alt="Remote devices"><br><b>Remote devices</b><br>Raspberry Pis and boards over SSH: health, terminal, VS Code, files, serial console, who's on the network.</td>
+<td width="67%" valign="top"><img src="docs/assets/screens/security-lab.png" alt="Security lab"><br><b>Security lab</b><br>Super + H. 67 tools with ready actions. You see the command before it runs, targets stay inside the scope you were authorized for, and evidence is saved for the report.</td>
+</tr>
+</table>
+
+### Keeping the laptop healthy
+
 <table>
 <tr>
 <td width="33%" valign="top"><img src="docs/assets/screens/panel-storage.png" alt="Storage"><br><b>Storage</b><br>What's using your disk and what's safe to free. Caches in one click; your files only ever go to the Trash.</td>
 <td width="33%" valign="top"><img src="docs/assets/screens/panel-security.png" alt="Security checkup"><br><b>Security checkup</b><br>Firewall, open ports, disk encryption, updates, keys and logins in plain words, worst first, with the fix.</td>
-<td width="33%" valign="top"><img src="docs/assets/screens/panel-projects.png" alt="Projects"><br><b>Projects</b><br>Every repo at a glance: uncommitted work, commits to push, failing CI, open PRs. Click to start coding.</td>
-</tr>
-<tr>
-<td valign="top"><img src="docs/assets/screens/panel-tasks.png" alt="Agent tasks"><br><b>Agent tasks</b><br>Hand a task to Claude Code or Codex. It works on its own branch while you do something else; review, then merge.</td>
-<td valign="top"><img src="docs/assets/screens/panel-services.png" alt="Services"><br><b>Services</b><br>Dev servers and the ports they hold, Docker containers by compose project: open, stop, start, follow logs.</td>
-<td valign="top"><img src="docs/assets/screens/panel-remote.png" alt="Remote devices"><br><b>Remote devices</b><br>Raspberry Pis and boards over SSH: health, terminal, VS Code, files, serial console, who's on the network.</td>
-</tr>
-<tr>
-<td valign="top"><img src="docs/assets/screens/chat.png" alt="Assistant"><br><b>The assistant</b><br>A local model that can read your screen, search your files, check the laptop and ask before it acts.</td>
-<td valign="top"><img src="docs/assets/screens/panel-phone.png" alt="Phone"><br><b>Phone link</b><br>Files and links both ways, clipboard, ring your phone, mirror it, and alerts that reach you anywhere.</td>
-<td valign="top"><img src="docs/assets/screens/panel-battery.png" alt="Battery health"><br><b>Battery health</b><br>How your battery is ageing, with a daily history, a projection and what actually makes it last.</td>
+<td width="33%" valign="top"><img src="docs/assets/screens/panel-battery.png" alt="Battery health"><br><b>Battery health</b><br>How your battery is ageing, with a daily history, a projection and what actually makes it last.</td>
 </tr>
 </table>
 
 <details>
 <summary><b>Everything else in the kitchen</b></summary>
 
-**Desktop**: Hyprland with a calm Graphite theme · auto-hiding bar with live status · native GTK4 panels (Wi-Fi, Bluetooth,
-clipboard history, calendar, "what needs me" inbox) · screen recording with a bar timer · screenshots with annotation ·
+**Desktop**: Hyprland with a calm Graphite theme · auto-hiding bar with live status · more panels (Wi-Fi, Bluetooth, System with what
+uses your memory, a "what needs me" inbox) · a warning with a Close button before memory runs out · screen recording with a bar timer · screenshots with annotation ·
 work profiles (AI work, battery saver, presenting) · external monitor layouts remembered per set of displays ·
 the KadaOS mark on the bar, lock screen and (if you like) the boot and login screens · water-break reminders that count real screen time · a "while you were away" summary · Downloads tidy rules (off until you
 turn them on).
@@ -152,6 +186,8 @@ an isolated VM network for lab targets.
 
 **AI, all on your machine** (Ollama): the assistant · AI on selected text · dictation in any app · OCR (English + Malayalam) ·
 search your files by meaning · a private metasearch engine for web answers · the launcher's plain-language understanding.
+
+**Space** (`./kada --items space`): satellite passes for your location, recording with an RTL-SDR, decoding, Gpredict set up for you.
 
 **Embedded and robotics**: `board` for SSH devices (setup, keys, health, mount, push/pull, background jobs, alerts) ·
 serial console · ROS 2 Lyrical natively plus an isolated Space ROS image.
@@ -188,8 +224,9 @@ is idempotent. Start with **Chaya** if you want to try the desktop before orderi
 
 <details><summary><b>Does anything get sent to the cloud?</b></summary>
 
-No. The assistant, dictation, OCR, file search and the launcher's understanding use local models through Ollama. Coding
-agents (Claude Code, Codex) talk to their providers only when you use them, with your own accounts.
+Not by the AI: the assistant, dictation, OCR, file search and the launcher's understanding use local models through Ollama. These talk to
+the internet only when you use them, with your own accounts: coding agents (Claude Code, Codex), web search, phone alerts (ntfy), Google Drive,
+and the calendar if you connected one in GNOME's Online Accounts.
 </details>
 
 <details><summary><b>How do I undo a feature?</b></summary>
