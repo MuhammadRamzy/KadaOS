@@ -40,6 +40,7 @@ class Words(unittest.TestCase):
             "schedule demo on Jan 4 at 7pm for half an hour": ("Demo", "27-01-04 19:00", 30),
             "demo 4 january 7pm": ("Demo", "27-01-04 19:00", 60),
             "dinner tomorrow at 8": ("Dinner", "27-01-01 20:00", 60),
+            "book a table tomorrow at 8pm": ("Table", "27-01-01 20:00", 60),
             "standup at 10": ("Standup", "27-01-01 10:00", 60),
             "movie at 22:00": ("Movie", "26-12-31 22:00", 60),
             "flight from 9:15 to 11:45 on 3 feb": ("Flight", "27-02-03 09:15", 150),

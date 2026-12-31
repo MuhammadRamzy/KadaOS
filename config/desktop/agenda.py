@@ -48,7 +48,7 @@ def parse(text, now=None, day=None):
     now = dt.datetime.fromtimestamp(time.time() if now is None else now)
     t = ALARM.tidy(text)
     t = re.sub(r"\s+(?:to|on|in|into)\s+(?:my\s+|the\s+)?(?:google\s+)?calendar$", "", t, flags=re.I)
-    t = re.sub(r"^(?:add|create|schedule|book|put|make|new|set up)\s+(?:(?:an?|the|my)\s+)?(?:new\s+)?", "", t, flags=re.I)
+    t = re.sub(r"^(?:(?:add|create|schedule|put|new|set up)\s+(?:(?:an?|the|my)\s+)?|(?:book|make)\s+(?:an?|the|my)\s+)(?:new\s+)?", "", t, flags=re.I)
     t = re.sub(r"^(?:calendar\s+)?event\b[\s:,]*(?:(?:called|named|for)\s+)?", "", t, flags=re.I)
     date = None
     for pat in _DATES:
